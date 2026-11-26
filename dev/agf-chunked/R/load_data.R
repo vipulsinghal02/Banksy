@@ -37,12 +37,11 @@ load_dlpfc <- function(samples = "151673", n_hvg = 2000) {
     spe <- spe[, spe$sample_id %in% samples & spe$in_tissue]
     nh <- normalise_hvg(counts(spe), n_hvg)
     spe <- spe[, nh$keep_cells]
-    xy <- spatialCoords(spe)
-    # Visium coordinates per sample overlap: shift samples apart so global
-    # neighbours never cross samples (the lazy path also uses per-group kNN
-    # when group = "sample")
-    s <- match(spe$sample_id, samples)
-    xy[, 1] <- xy[, 1] + (s - 1) * (diff(range(xy[, 1])) * 1.1)
+    # Visium coordinates of different samples overlap: place samples apart so
+    # global neighbours never cross samples (with group = "sample" the
+    # neighbours are per sample anyway)
+    xy <- stagger_units(spatialCoords(spe), spe$sample_id, "separate")
+    attr(xy, "stagger") <- NULL
     out <- SpatialExperiment(
         assays = list(data = nh$x, counts = nh$counts),
         spatialCoords = xy,
@@ -57,15 +56,23 @@ load_dlpfc <- function(samples = "151673", n_hvg = 2000) {
 # colData truth / sample), e.g. produced by a conversion script on EC2
 load_rds <- function(path) readRDS(path)
 
+DLPFC_SAMPLES <- c("151507", "151508", "151509", "151510", "151669",
+                   "151670", "151671", "151672", "151673", "151674",
+                   "151675", "151676")
+
 # Dispatch on a dataset spec string:
 #   dlpfc:151673            one DLPFC sample
-#   dlpfc:151673+151674     several (shifted apart in space)
-#   rds:/path/to/file.rds   a prepared SpatialExperiment
+#   dlpfc:151673+151674     several (placed apart in space)
+#   dlpfc:all               all 12 samples, about 47k spots
+#   rds:/path/to/file.rds   a prepared SpatialExperiment (make_tiles.R,
+#                           prep_external.R)
 load_dataset <- function(spec, n_hvg = 2000) {
     kind <- sub(":.*", "", spec)
     arg <- sub("^[^:]*:", "", spec)
     switch(kind,
-           dlpfc = load_dlpfc(strsplit(arg, "+", fixed = TRUE)[[1]], n_hvg),
+           dlpfc = load_dlpfc(if (arg == "all") DLPFC_SAMPLES
+                              else strsplit(arg, "+", fixed = TRUE)[[1]],
+                              n_hvg),
            rds = load_rds(arg),
            stop("unknown dataset spec: ", spec))
 }

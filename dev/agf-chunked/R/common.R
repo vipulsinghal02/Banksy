@@ -26,6 +26,47 @@ parse_args <- function(defaults) {
     defaults
 }
 
+# --- spatial layout ------------------------------------------------------------
+
+# Place units (samples, or tiled copies) in a grid so they never overlap. Each
+# unit is translated so its lower-left corner sits at its grid slot. Slot sizes
+# are whole numbers, so integer coordinates stay exact after shifting and
+# distance ties break the same way in every copy.
+#   separate: gap of max(gap_frac x largest unit extent, 20 cell spacings),
+#             far more than any cell's distance to its k_geom-th neighbour
+#   abutting: gap of one cell spacing, so neighbours cross the seams as in
+#             one continuous tissue
+# The cell spacing is the median nearest-neighbour distance in the first unit.
+stagger_units <- function(xy, unit, layout = c("separate", "abutting"),
+                          gap_frac = 0.05) {
+    layout <- match.arg(layout)
+    xy <- as.matrix(xy[, 1:2, drop = FALSE])
+    units <- unique(unit)
+    idx <- split(seq_along(unit), factor(unit, levels = units))
+    lo <- t(vapply(idx, function(i)
+        apply(xy[i, , drop = FALSE], 2, min), numeric(2)))
+    ext <- t(vapply(idx, function(i)
+        apply(xy[i, , drop = FALSE], 2, function(v) diff(range(v))),
+        numeric(2)))
+    nn <- dbscan::kNN(xy[idx[[1]], , drop = FALSE], k = 1)$dist[, 1]
+    spacing <- stats::median(nn[nn > 0])
+    pad <- if (layout == "separate") max(gap_frac * max(ext), 20 * spacing)
+           else spacing
+    W <- ceiling(max(ext[, 1]) + pad)
+    H <- ceiling(max(ext[, 2]) + pad)
+    n_col <- ceiling(sqrt(length(units)))
+    k <- seq_along(units) - 1L
+    out <- xy
+    for (u in seq_along(units)) {
+        i <- idx[[u]]
+        out[i, 1] <- (xy[i, 1] - lo[u, 1]) + (k[u] %% n_col) * W
+        out[i, 2] <- (xy[i, 2] - lo[u, 2]) + (k[u] %/% n_col) * H
+    }
+    attr(out, "stagger") <- list(layout = layout, slot = c(W, H),
+                                 n_col = n_col, spacing = spacing, gap = pad)
+    out
+}
+
 # --- accuracy metrics --------------------------------------------------------
 
 # Sine of the largest principal angle between the leading-k column spaces:

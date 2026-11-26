@@ -20,6 +20,9 @@ self-contained: the laptop-side notes and memory are not in git.
   - Ask before anything outward-facing (pushing to upstream, posting on
     GitHub).
 - **Background reading:**
+  - `dev/agf-chunked/notes/agf_rsvd_slides.pdf`, the short version as slides.
+    Its supplement covers M = 0, Krylov vs. power iteration, block Krylov, the
+    hybrid AGF and the chunk-builder kernel.
   - `dev/agf-chunked/notes/agf_randomized_svd.pdf`, a 24-page explanation of
     why the AGF needs this and how it works. Sections 4–8 matter most.
   - `notes/agf_rsvd_demo.py`, the Python simulation behind the PDF's numbers.
@@ -49,13 +52,28 @@ a 3g × n matrix (g genes, n cells).
   - `chunk_size = NULL` (derived from `mem_per_worker_gb = 2`)
   - `num_cores = 1`
   - `center = TRUE`
-- **Chunk builder** (`.agfChunkRaw`):
-  - For cells J, it reads X at J and their neighbours (`X[, nb]`), so any
-    backend with column subsetting works: dgCMatrix, base matrix, BPCells,
-    DelayedArray.
-  - It does one sparse product with `cbind(W0, Cre, Cim)[nb, J]` and returns
-    `rbind(own, |H0|, |H1|)`.
-  - Centring is folded into the coefficients: c_ij = w_ij·e^{iφ} − s_j/k_j.
+- **Chunk builder** (`.agfChunkRaw`): computes P = X · cbind(W0, Cre, Cim)[, J]
+  and returns `rbind(own, |H0|, |H1|)`. Centring is folded into the
+  coefficients: c_ij = w_ij·e^{iφ} − s_j/k_j.
+  - **In-memory dgCMatrix X:** C++ kernel `agf_sparse_dense_product`
+    (`src/agf_chunk.cpp`). It scatter-adds each neighbour's nonzeros straight
+    into a dense result, so the work scales with nnz.
+  - **Any other backend** (base matrix, BPCells, DelayedArray): reads the
+    neighbour slice `X[, nb]`, densifies it, then does dense × sparse.
+  - **Measured on the laptop:** one 3,639-cell chunk of DLPFC (2,000 genes),
+    X randomly thinned to each density, times in seconds:
+
+    | X density | Matrix sparse×sparse | densify + dense×sparse | C++ kernel |
+    |---|---|---|---|
+    | 52% | 1.02 | 0.25 | 0.21 |
+    | 26% | 1.26 | 0.28 | 0.11 |
+    | 13% | 1.05 | 0.30 | 0.061 |
+    | 6% | 0.66 | 0.28 | 0.039 |
+    | 3% (Xenium 5K-like) | 0.42 | 0.27 | 0.032 |
+
+    Matrix's sparse × sparse product never wins: its result is nearly dense
+    (each column mixes ~75 neighbour columns). The kernel is 1.2× faster
+    than densifying at 52% and 8.5× at 3%, with identical results (1e-15).
 - **Chunk order:** chunks are spatially compact (Morton/Z-order key) and
   sorted by group first.
 - **Pass 1, statistics:**
@@ -196,11 +214,13 @@ CSV as they go.
 | Script | Purpose |
 |---|---|
 | `common.R` | metrics (sin θ, kNN Jaccard, Leiden, ARI), `run_agf`, `run_standard`, peak RSS |
-| `load_data.R` | `load_dataset("dlpfc:151673+151674")` or `"rds:/path.rds"`. Returns an SPE with assays `data` (log-normalised HVGs) and `counts`, plus colData `truth` and `sample` |
+| `load_data.R` | `load_dataset("dlpfc:151673+151674")`, `"dlpfc:all"` (all 12 samples) or `"rds:/path.rds"`. Samples are placed apart in space with `stagger_units()` (in `common.R`). Returns an SPE with assays `data` (log-normalised HVGs) and `counts`, plus colData `truth` and `sample` |
 | `step0_m0_vs_m1.R` | Is the AGF worth it? M=0 vs M=1 against truth over Leiden seeds and resolutions |
 | `sweep_params.R` | Accuracy grid: oversample × n_iter × start seed, plus `tol` runs, against exact gram, with yardsticks (standard irlba at other seeds, exact with npcs−5 / −10 PCs, Leiden seed noise) |
-| `make_tiles.R` | Poisson-resampled tiled copies for **time and memory only** (BPCells or dgC) |
-| `bench_scale.R` | One timed run (`method`, `n_iter`, `chunk_size`, `num_cores`) and its planner prediction; run under `memwatch.sh` |
+| `make_tiles.R` | Tiled copies for **time, memory and the exact-copy check, not accuracy**. Options: `layout=separate` or `abutting`, `noise=none` or `poisson`, several source samples, BPCells or dgC (Phase 3a) |
+| `check_copies.R` | Exact-copy check: every copy's embedding vs. the original's (Phase 3a) |
+| `prep_external.R` | Converts Xenium bundles or an AnnData h5ad + metadata CSV (e.g. Allen MERFISH) into the RDS that `rds:` loads. **Not yet run on real files** |
+| `bench_scale.R` | One timed run (`method`, `n_iter`, `chunk_size`, `num_cores`, `group`) and its planner prediction. Records the tile layout and the neighbour-search time; `save_emb=` keeps the embedding for `check_copies.R`. Run it under `memwatch.sh` |
 
 ## 5. Experiments
 
@@ -266,6 +286,62 @@ the `runBanksyPCA` docs.
   128 GB: num_cores = N, chunk_size = C, peak ≈ X GB, leaving Y GB",
   validated to within about 20%.
 
+### Phase 2b: M = 0, a block solver on Joseph's operator vs. irlba
+Can the randomized-SVD idea speed up the existing M = 0 lazy path? Background
+and the math are in the supplement (slides S1–S9) of
+`dev/agf-chunked/notes/agf_rsvd_slides.pdf`. The short version:
+- **Don't rebuild dense chunks for M = 0.** Joseph's operator already gives
+  exact products from sparse X. Dense chunks do ~1/density more arithmetic
+  (about 25× for Xenium 5K).
+- **Do try replacing irlba with a block solver on Joseph's operator.**
+  `.banksy_lazy_mult(op, V)` (`R/lazy.R`) and the C++ kernels behind it
+  already take an n × k matrix V, not just a vector.
+  - irlba needs several hundred one-vector products in sequence. Each reads
+    all of X (24 GB at 10M × 5k), so it's memory-bandwidth-bound.
+  - A block method reads X about 2(q+2) times, each time for ℓ = 60 vectors.
+    That's roughly 2× the arithmetic but far better use of cores and cache.
+
+**Implement.** A small R loop like `.agfSolve`, calling `.banksy_lazy_mult` on
+blocks. The first pass is Y = Z (Zᵀ Q0) with a random feature-space Q0
+(2g × ℓ); scaling stats come from Joseph's precomputation. Two variants:
+1. **Block rsvd:** q power passes, then Rayleigh–Ritz on Q.
+2. **Block Krylov:** keep every Q_i. After q passes, K = orth([Q_0 | … | Q_q])
+   is only 2g × (q+1)ℓ (e.g. 10,000 × 300). The final pass does
+   Rayleigh–Ritz on span(K). It has the same number of passes as rsvd, and
+   only the final pass is wider. The same change applies to `.agfSolve` for
+   the AGF.
+
+**Measure.** On the Xenium 5K tiles at 1M, 5M and 10M cells, and at the
+largest size with X on disk (BPCells), record for each of: Joseph's lazy
+irlba (current default), block rsvd (q = 2, 4, 8) and block Krylov (q = 2, 4):
+- time for the PCA step alone;
+- the number of times X is read;
+- peak PSS;
+- sin θ for the top 5, 25 and 50 PCs against a converged reference (irlba
+  with tol = 1e-8);
+- kNN Jaccard and Leiden ARI against that reference.
+
+Note: `runBanksyPCA(lazy = TRUE)` coerces X to dgCMatrix
+(`R/reduction.R`), so the on-disk arm has to call `.banksy_lazy_pca_core`, or
+the new loop, without that coercion. `.banksy_forward` and `.crossmul` already
+dispatch on non-dgCMatrix backends (issue #79).
+
+**Predictions to score.** Anchor: Joseph's benchmark, 10M × 5.1k, 8 threads,
+13 min for the whole `RunBanksy`.
+
+| solver on Joseph's operator | PCA step | end to end | X reads | accuracy |
+|---|---|---|---|---|
+| irlba (now) | baseline | 13 min | several hundred | converged |
+| block rsvd, q = 4 | 1.5–4× faster | ~8–11 min | ~12 | top PCs only: kNN Jaccard ~0.5–0.7 |
+| block rsvd at irlba's accuracy | within 2× either way | – | ≥ 20 | converged |
+| block Krylov, q ≈ 4–8 | ~2× faster | ~9–11 min | ~12–20 | converged, or nearly |
+| any block method, X on disk | ≥ 10× faster than irlba on disk | – | – | – |
+| dense chunk rebuild (the AGF way) | 1.5–3× slower | – | – | depends on q |
+
+**Decision.** If block Krylov matches irlba's accuracy (kNN Jaccard ≥ 0.99)
+at ≥ 1.5× the speed, or makes on-disk X practical, propose it to Joseph as an
+option for M = 0. Otherwise, record that irlba stays.
+
 ### Phase 3: scale
 - **Real atlases** (also used for accuracy wherever exact gram fits:
   F² × 8 bytes, e.g. g = 5000 needs 1.8 GB per worker).
@@ -293,16 +369,219 @@ the `runBanksyPCA` docs.
   - the M = 0 lazy path's time on the same data, for comparison;
   - where it breaks, and why.
 
+### Phase 3a: multi-dataset vs. single-large-dataset
+
+**Headlines**
+- Large data comes in two shapes. They run different code paths, so test both:
+  - **many datasets joined**, e.g. 200 sections of one atlas:
+    `group = "sample"`;
+  - **one large tissue**: `group = NULL`.
+- **Synthetic data.** `make_tiles.R` produces both shapes:
+  - `layout=separate`: copies in a grid with wide gaps, each copy its own sample;
+  - `layout=abutting`: copies one cell spacing apart, all one sample.
+- **Exact-copy check.** With `noise=none` (identical copies) and
+  `layout=separate`, every copy's PCA embedding must equal the embedding of
+  the small original. `check_copies.R` tests this at any size, so correctness
+  at 10M+ cells is checked without an exact answer at 10M+ cells.
+- **Real data:**
+  - `dlpfc:all` (12 Visium samples, about 47k spots) is the accuracy test of
+    the grouped path; exact PCA still fits.
+  - Allen MERFISH and Xenium 5K are the real large sets, converted with
+    `prep_external.R`.
+
+**Details**
+
+*What `group` does.* With `group = "sample"`:
+- Neighbours are found within each sample separately (`.agfNeighbors`), so no
+  cell ever gets a neighbour from another sample, whatever the coordinates.
+- With `split_scale = TRUE` (the default when `group` is set), each row of
+  the BANKSY matrix is z-scored with that sample's own mean and SD. This is
+  the BANKSY convention for multiple samples, and acts as a crude batch
+  correction.
+- Spacing samples apart is therefore not needed for correctness. It is still
+  useful:
+  - plots stay readable;
+  - it allows a free consistency check: a `group = NULL` run on the separate
+    layout must find the same neighbours.
+
+*How the two shapes differ in cost:*
+
+| | many datasets (`group = "sample"`) | one tissue (`group = NULL`) |
+|---|---|---|
+| kNN | one small search per sample, run serially today | one search over all n cells (single-threaded kd-tree) |
+| statistics per worker | 40 bytes × F × G (G = number of samples) | 40 bytes × F |
+| rsvd passes | n_iter + 3 | n_iter + 2 |
+| chunk order | by sample, then along the space-filling curve within each sample | along the curve over the whole slide |
+
+- **Why there is one more pass with groups.** Without groups, the random
+  start multiply is folded into the statistics pass. That works because the
+  one set of scale factors D can be absorbed into the random start block
+  (D⁻¹P is as random as P). With one set of scale factors per sample, it
+  can't be absorbed, so the start needs its own pass.
+- **Statistics memory.** 40 bytes is 5 numbers (n, mean, M2, min, max) × 8
+  bytes, per feature per sample.
+  - Example: Xenium 5K, F = 15,000 features, 2,000 tiles as samples:
+    40 × 15,000 × 2,000 = 1.2 GB per worker.
+  - `.agfMemoryModel` doesn't count this yet. Measure it and add it.
+- **Expected effect of per-sample z-scoring.** It only matters for real,
+  distinct samples. Copies have (almost) identical means and SDs, so
+  per-copy and global z-scoring give nearly the same matrix. Test
+  `split_scale = TRUE` vs `FALSE` on `dlpfc:all`.
+
+*The exact-copy check: why every copy must match the original.*
+1. **Setup:** N identical copies (`noise=none`), `layout=separate`.
+2. **Same neighbours.** The gaps (at least 20 cell spacings) are far wider
+   than any cell's distance to its 30th neighbour.
+
+   **Distance ties have to be removed first.** On a Visium grid, many spots
+   have their k-th and (k+1)-th neighbours at exactly equal distances: 42 of
+   3,639 spots at k = 15 on DLPFC 151673. The kd-tree breaks such ties
+   differently when the search runs over more cells. So even copy 1, at
+   identical coordinates, got different neighbours in the big run than in
+   the reference:
+   - 26 of its 54,585 neighbour pairs at k = 15 differed;
+   - the worst copy's sin θ was 9e-3, against 5e-8 to 9e-8 once the ties
+     were removed.
+
+   `make_tiles.R` therefore moves every source cell once, by up to
+   0.001 × the cell spacing (`jitter`), with the same move in every copy.
+   With ties gone, every cell's neighbours are copies of the original
+   cell's neighbours.
+
+   The same tie effect means that on real Visium data, `group = "sample"`
+   and `group = NULL` can differ slightly even when samples are far apart.
+   This is not a bug.
+3. **Same columns.** So every column of the big BANKSY matrix (before
+   z-scoring) is a copy of a column of the original's.
+4. **Same z-scoring, up to one constant.**
+   - With per-copy z-scoring, the statistics are identical.
+   - With global z-scoring, the means are identical. The SDs differ by one
+     factor, the same for every row, which comes from the n − 1
+     denominators.
+5. **Same covariance, times a constant.** So the big matrix's covariance is
+   a constant times the original's. The PC directions are the same, and the
+   ratios between eigenvalues are unchanged.
+6. **The randomized SVD also matches**, as long as both runs use the same
+   start:
+   - the same random block P (the seed and F are the same);
+   - the same start path, folded into the statistics pass or not.
+
+   Without groups, both runs fold the start in.
+   With groups, the reference uses copies 1 and 2, so it too has more than
+   one group and takes the same separate start pass as the big run.
+7. **So each copy's rows of the embedding equal the reference's rows,** up to
+   a constant factor and floating-point summation order.
+
+   The comparison metrics:
+   - sin θ between the column spaces;
+   - the smallest |correlation| over the top 5 PCs;
+   - kNN Jaccard: the overlap of each cell's nearest-neighbour set in PC
+     space, between copy and reference.
+
+**What the check tests, and what it doesn't:**
+- **It does test the plumbing** that only breaks at scale: chunking, workers,
+  per-sample statistics, BPCells, and the 2^31-nonzero boundary.
+- **Bonus.** The randomized SVD's convergence depends on the eigenvalue
+  ratios, which copying leaves unchanged. So `n_iter` settings tuned on the
+  original carry over to the tiled data.
+- **It does not test** accuracy on genuinely diverse large data. That's
+  Phase 1, plus real data where exact PCA fits.
+- **The abutting layout is only approximate.** Cells near seams gain
+  neighbours from the next copy.
+
+*Choosing the source data:*
+- Memory and speed depend on how dense X is: X takes about 60 GB at 10%
+  nonzero for the sizes in Phase 3.
+  - Visium spots are dense: a large share of HVGs are nonzero per spot.
+  - Xenium and MERFISH cells are sparse.
+- So tile a single-cell dataset for the scale runs. Keep DLPFC for accuracy.
+- **Use `noise=none` for scale runs.** One run then gives both the timing and
+  the exact-copy check. Use `noise=poisson` only when copies must not be
+  identical, e.g. timing Leiden downstream, where identical copies would make
+  degenerate kNN graphs.
+
+*Runs:*
+1. **Laptop plumbing (16 GB):** done; see "Laptop results" below.
+2. **EC2:**
+   1. Tile a Xenium 5K or MERFISH source to about 1M, 5M, 10M and 20M cells,
+      in both layouts, with `noise=none` and BPCells above 2^31 nonzeros.
+   2. Run `bench_scale.R` under `memwatch.sh`:
+      - `group=TRUE` for separate, `group=FALSE` for abutting;
+      - `save_emb=<path>.rds`.
+   3. Run `check_copies.R emb=<path>.rds` on the same tiles.
+   4. Report:
+      - time per stage, including the neighbour search (`t_neighbors`);
+      - peak memory;
+      - the worst copy's sin θ and Jaccard;
+      - the cost difference between the two layouts.
+3. **Real:**
+   - `dlpfc:all` through `sweep_params.R` with `split_scale` TRUE and FALSE;
+   - Allen MERFISH (multi-section) and a Xenium 5K section (one tissue)
+     through `bench_scale.R`.
+
+*Pass criteria for `check_copies.R`:*
+- worst-copy sin θ ≤ 1e-6 and kNN Jaccard ≥ 0.999 (not exactly 1, because
+  rounding can swap two nearly equal k-th distances);
+- for gram and rsvd, `group` TRUE and FALSE, `num_cores` 1 and > 1, and
+  dgCMatrix and BPCells.
+- **Why the threshold is 1e-6, not 1e-12.** sin θ is computed as
+  √(1 − σ²), where σ is the smallest cosine between the two subspaces.
+  Rounding error of about 1e-16 in σ² becomes about 1e-8 after the square
+  root. So identical subspaces read as about 1e-8, not 0.
+
+*Laptop results (2026-11-26).*
+- **Setup:**
+  - DLPFC 151673, 500 HVGs, k_geom = 15/30, npcs = 20, λ = 0.2;
+  - n_iter = 4, chunk_size = 2000;
+  - reference BLAS, so the timings mean nothing.
+- **Geometry check** (30 nearest spatial neighbours, 4 copies, 14,556 spots):
+  - `layout=separate`: 0 cells have a neighbour in another copy;
+  - `layout=abutting`: 172 cells (1.2% of all cells) do.
+- **Exact-copy check** with `noise=none`, all passing:
+  - 4 copies: gram and rsvd × `group` TRUE and FALSE × 1 and 2 workers;
+  - 2 source samples (151673 + 151674) × 3 copies, rsvd, both groupings.
+  - Worst sin θ over all of these: 5e-8 to 9e-8. kNN Jaccard: 1. Smallest
+    |correlation| over the top 5 PCs: 1.00000000.
+- **Expected failures, which show the check is sensitive:**
+  - abutting copies: worst sin θ 0.13, Jaccard 0.95 (seam neighbours);
+  - Poisson copies: worst sin θ 0.96, Jaccard 0.18 (different noisy data).
+    A Poisson replicate of a Visium spot has quite different PC-space
+    neighbours from the original spot.
+- **Saved embedding:** `bench_scale.R save_emb=` followed by
+  `check_copies.R emb=` also passed.
+- **`dlpfc:all`:** 47,681 spots, 12 groups. The grouped rsvd run took 7
+  passes (n_iter + 3, as expected with per-sample scaling) and 23 s, of
+  which the neighbour search took 3.8 s.
+- **Not yet run:**
+  - `prep_external.R`: no data on the laptop, and BPCells is not installed
+    there;
+  - `make_tiles.R backend=bpcells`, for the same reason;
+  - anything above 2^31 nonzeros.
+
 ### Phase 4: optional optimisation (only after profiling)
 Candidates, in order of expected value:
-- **C++ chunk builder:** gather neighbours and do the complex sums directly
-  from CSC slots, OpenMP inside a worker. Currently R and Matrix do the sparse
-  product with a sparse intermediate.
+- **Block Krylov** (Musco & Musco 2015) instead of plain subspace iteration,
+  if Phase 1 shows the tail converging too slowly. It's cheap here: keep every
+  Q_i (each F × ℓ), and make only the final pass wider. See Phase 2b.
+- **Hybrid:** compute the own and H0 rows of ZZᵀQ with Joseph's sparse
+  operator, and rebuild only H1 densely.
+  - Dense multiply: only g of the 3g rows stay dense, so about two thirds of
+    it goes.
+  - Rebuild: the H0 product goes (k₀ of the k₀ + 2k₁ neighbour terms), about
+    20% at k_geom = 15/30.
+  - The own and H0 rows then cost sparse work, 8·nnz·ℓ per pass, much less
+    than the dense rows they replace.
+  - Catch: the H0 forward product X(W M) needs all of M = ZᵀQ first (n × ℓ,
+    ~5 GB at 10M cells), so each pass becomes adjoint-then-forward over all
+    cells, not one chunk at a time.
+- **Chunk builder, remaining work:** the scatter-add kernel is done (see
+  section 2). Left to do:
+  - fuse |·|, centring and scaling into the kernel, so there are no R
+    temporaries;
+  - OpenMP inside a worker for `num_cores = 1` runs;
+  - a gather path for BPCells that avoids densifying.
 - **Multiple λ in one sweep:** chunks are λ-independent; only the block weights
   change.
-- **Block Krylov** (Musco & Musco 2015) instead of plain subspace iteration,
-  if Phase 1 shows the tail converging too slowly.
-- **Hybrid:** lazy products for the own and H0 blocks, rebuilding only H1.
 
 ## 6. Reporting back
 

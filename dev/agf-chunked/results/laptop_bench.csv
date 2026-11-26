@@ -1,0 +1,3 @@
+"tag","data","n_cells","n_genes","assay_class","layout","copies","group","n_groups","method","n_iter","oversample","chunk_size","n_chunks","num_cores","passes","t_load","t_total","t_neighbors","t_stats","t_pass_median","captured","peak_rss_master_mb","plan_peak_gb","plan_per_worker_gb","host"
+"sep4","rds:tiles/sep4.rds",14556,500,"dgCMatrix","separate",4,TRUE,4,"rsvd",4,10,2000,8,2,7,0.31,12.482,1.179,1.532,1.5355,0.23379059846642,NA,3.2801988,0.87336,"Vipuls-MacBook-Air.local"
+"dlpfc_all","dlpfc:all",47681,500,"dgCMatrix",NA,NA,TRUE,12,"rsvd",4,10,5000,10,2,7,19.104,23.338,3.783,1.589,2.93,0.171759658937242,NA,4.0096663,1.2,"Vipuls-MacBook-Air.local"

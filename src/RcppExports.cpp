@@ -10,6 +10,23 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// agf_sparse_dense_product
+NumericMatrix agf_sparse_dense_product(IntegerVector xi, IntegerVector xp, NumericVector xx, int g, IntegerVector wi, IntegerVector wp, NumericVector wx);
+RcppExport SEXP _Banksy_agf_sparse_dense_product(SEXP xiSEXP, SEXP xpSEXP, SEXP xxSEXP, SEXP gSEXP, SEXP wiSEXP, SEXP wpSEXP, SEXP wxSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type xi(xiSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type xp(xpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type xx(xxSEXP);
+    Rcpp::traits::input_parameter< int >::type g(gSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type wi(wiSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type wp(wpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type wx(wxSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_sparse_dense_product(xi, xp, xx, g, wi, wp, wx));
+    return rcpp_result_gen;
+END_RCPP
+}
 // banksy_forward_cpp
 NumericMatrix banksy_forward_cpp(List gcm_i_list, List gcm_p_list, List gcm_x_list, int gcm_nrow, int n_cells, List W_i_list, List W_p_list, List W_x_list, IntegerVector W_ncol_vec, List group_idx_list, NumericMatrix x, bool split_scale, NumericMatrix mu_own_mat, NumericMatrix sd_own_mat, NumericMatrix mu_h0_mat, NumericMatrix sd_h0_mat, NumericVector lam, Nullable<LogicalVector> valid_own_, Nullable<LogicalVector> valid_h0_);
 RcppExport SEXP _Banksy_banksy_forward_cpp(SEXP gcm_i_listSEXP, SEXP gcm_p_listSEXP, SEXP gcm_x_listSEXP, SEXP gcm_nrowSEXP, SEXP n_cellsSEXP, SEXP W_i_listSEXP, SEXP W_p_listSEXP, SEXP W_x_listSEXP, SEXP W_ncol_vecSEXP, SEXP group_idx_listSEXP, SEXP xSEXP, SEXP split_scaleSEXP, SEXP mu_own_matSEXP, SEXP sd_own_matSEXP, SEXP mu_h0_matSEXP, SEXP sd_h0_matSEXP, SEXP lamSEXP, SEXP valid_own_SEXP, SEXP valid_h0_SEXP) {
@@ -201,6 +218,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
+    {"_Banksy_agf_sparse_dense_product", (DL_FUNC) &_Banksy_agf_sparse_dense_product, 7},
     {"_Banksy_banksy_forward_cpp", (DL_FUNC) &_Banksy_banksy_forward_cpp, 19},
     {"_Banksy_banksy_adjoint_cpp", (DL_FUNC) &_Banksy_banksy_adjoint_cpp, 20},
     {"_Banksy_h0_group_stats_cpp", (DL_FUNC) &_Banksy_h0_group_stats_cpp, 8},

@@ -80,8 +80,10 @@
 
     if (verbose) message('Computing neighbors (k_geom = ',
                          paste(k_geom, collapse = ', '), ')')
+    t0 <- proc.time()[["elapsed"]]
     knn <- lapply(k_geom, function(kg)
         .agfNeighbors(locs, group_idx, kg, spatial_mode, ...))
+    t_neighbors <- proc.time()[["elapsed"]] - t0
 
     prep <- .agfPrepare(
         data_own, knn[[1]], knn[[2]], locs, group_idx,
@@ -93,6 +95,8 @@
         if (verbose && length(lambda) > 1L)
             message('--- lambda = ', lam, ' ---')
         res <- .agfSolve(prep, lam, npcs, ctrl, verbose)
+        res$diagnostics$timings <- c(neighbors = t_neighbors,
+                                     res$diagnostics$timings)
         pca_x <- res$embeddings
         colnames(pca_x) <- paste0("PC", seq_len(npcs))
         attr(pca_x, "percentVar") <- 100 * res$d^2 / sum(res$d^2)
@@ -201,13 +205,22 @@
     nj <- length(J)
     W <- cbind(mats$W0[, J, drop = FALSE], mats$Cre[, J, drop = FALSE],
                mats$Cim[, J, drop = FALSE])
-    nb <- sort.int(unique.default(c(J, W@i + 1L)))
-    W <- W[nb, , drop = FALSE]
-    # Densify the neighbour slice: dense %*% sparse is several times faster
-    # than sparse %*% sparse here, and the product is nearly dense anyway
-    Xn <- as.matrix(.agfAsChunk(X[, nb, drop = FALSE]))
-    P <- as.matrix(Xn %*% W)
-    own <- Xn[, match(J, nb), drop = FALSE]
+    if (inherits(X, 'dgCMatrix')) {
+        # In-memory sparse X: scatter-add each neighbour's nonzeros straight
+        # into a dense result (C++). Work scales with nnz, not with g.
+        P <- agf_sparse_dense_product(X@i, X@p, X@x, nrow(X),
+                                      W@i, W@p, W@x)
+        own <- as.matrix(X[, J, drop = FALSE])
+    } else {
+        # Other backends (base matrix, BPCells, DelayedArray): realize the
+        # neighbour slice densely. dense %*% sparse beats Matrix's
+        # sparse %*% sparse, whose result is nearly dense anyway
+        nb <- sort.int(unique.default(c(J, W@i + 1L)))
+        W <- W[nb, , drop = FALSE]
+        Xn <- as.matrix(.agfAsChunk(X[, nb, drop = FALSE]))
+        P <- as.matrix(Xn %*% W)
+        own <- Xn[, match(J, nb), drop = FALSE]
+    }
     re <- P[, nj + seq_len(nj), drop = FALSE]
     im <- P[, 2L * nj + seq_len(nj), drop = FALSE]
     out <- rbind(own, abs(P[, seq_len(nj), drop = FALSE]),

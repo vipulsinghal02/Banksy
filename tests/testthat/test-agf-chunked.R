@@ -70,6 +70,20 @@ test_that("chunks rebuild the BANKSY matrix exactly", {
     expect_equal(.agfFullMatrix(prep, lambda), z_ref, tolerance = 1e-10)
 })
 
+test_that("sparse (C++) and dense chunk builders agree", {
+    # counts(spe) is a base matrix (dense path); a dgCMatrix takes the C++
+    # scatter-add kernel. Zero out most entries so sparsity matters.
+    x <- counts(spe)
+    x[x < 12] <- 0
+    xs <- as(x, "dgCMatrix")
+    locs <- spatialCoords(spe)
+    knn <- lapply(k_geom, function(k) computeNeighbors(locs, k_geom = k))
+    mats <- .agfWeightMats(knn[[1]], knn[[2]], ncol(x))
+    J <- c(5L, 1L, 300L, 1200L, 77L)
+    expect_equal(.agfChunkRaw(xs, mats, J), .agfChunkRaw(x, mats, J),
+                 tolerance = 1e-12)
+})
+
 test_that("gram matches the dense path", {
     e_dense <- dense_pca(spe)
     e_gram <- agf_pca(spe, agf_control = list(method = "gram",
