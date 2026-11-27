@@ -5,8 +5,11 @@
 #   colData sample  section / sample of origin;  truth  when truth_col is set
 #   spatialCoords   x, y with samples placed side by side (stagger_units)
 #
-# NOT YET RUN ON REAL FILES: written on the laptop without the data. On first
-# use, check the messages about matrix orientation and the column names.
+# First run on real files 2026-11-27 (EC2): Allen Zhuang-ABCA-4 (AnnData, dense
+# X, read through rhdf5; 53 s) and 10x Xenium Prime mouse brain (39 s). On new
+# data, still check the messages about matrix orientation and the column names.
+# Extra packages: rhdf5 (fast path for a dense h5ad X), R.utils (fread of
+# cells.csv.gz), arrow (only for cells.parquet).
 #
 # 10x Xenium output bundles, one directory per section:
 #   Rscript dev/agf-chunked/R/prep_external.R kind=xenium \
@@ -68,11 +71,49 @@ read_xenium <- function(dir) {
          sample = rep(s, ncol(counts)), truth = NULL)
 }
 
+# Some h5ad files store X as a dense, chunked, compressed HDF5 dataset rather
+# than a sparse group (the Allen ABCA MERFISH "-raw.h5ad" files do: chunks of
+# 1,682 cells x 18 genes, gzip). BPCells reads such an X one cell at a time,
+# and one cell's row spans many chunks, more than HDF5's default 1 MB chunk
+# cache holds, so every chunk is decompressed again for each of its cells:
+# ~25 s per 2,000 cells on Zhuang-ABCA-4 (~35 min for the file). Reading
+# blocks of whole cells with rhdf5 takes 1.7 s for the same file. rhdf5 sees
+# the dataset as genes x cells (R reverses HDF5's dimension order), in the
+# same order as BPCells' dimnames (checked on Zhuang-ABCA-4).
+h5ad_x_is_dense <- function(path) {
+    if (!requireNamespace("rhdf5", quietly = TRUE)) {
+        warning("rhdf5 not installed: reading a dense h5ad X through ",
+                "BPCells, which can be very slow")
+        return(FALSE)
+    }
+    ls <- rhdf5::h5ls(path, recursive = FALSE)
+    identical(ls$otype[ls$name == "X"], "H5I_DATASET")
+}
+
+# Columns `j` of the dense X (genes x cells) as a dgCMatrix, read in blocks
+# of `block` cells so that only one dense block is in memory at a time.
+read_h5ad_dense <- function(path, j, dn, block = 50000L) {
+    o <- order(j)
+    js <- j[o]
+    starts <- seq(1L, length(js), by = block)
+    parts <- lapply(starts, function(s) {
+        jj <- js[s:min(s + block - 1L, length(js))]
+        d <- rhdf5::h5read(path, "X", index = list(NULL, jj))
+        as(Matrix::Matrix(d, sparse = TRUE), "dgCMatrix")
+    })
+    rhdf5::h5closeAll()
+    x <- do.call(cbind, parts)[, order(o), drop = FALSE]
+    dimnames(x) <- list(dn[[1]], dn[[2]][j])
+    message(path, ": read dense X with rhdf5 (", length(starts), " block(s))")
+    x
+}
+
 read_anndata <- function(path, meta) {
     m <- BPCells::open_matrix_anndata_hdf5(path)
     ids <- as.character(meta[[a$id_col]])
     # BPCells should return genes x cells; check rather than trust it
-    if (!any(colnames(m) %in% ids) && any(rownames(m) %in% ids)) {
+    transposed <- !any(colnames(m) %in% ids) && any(rownames(m) %in% ids)
+    if (transposed) {
         message(path, ": cells are rows, transposing")
         m <- t(m)
     }
@@ -86,7 +127,10 @@ read_anndata <- function(path, meta) {
         i <- i[ok]
     }
     message(path, ": ", length(keep), " cells with metadata")
-    list(counts = as(m[, keep], "dgCMatrix"),
+    counts <- if (!transposed && h5ad_x_is_dense(path))
+        read_h5ad_dense(path, match(keep, colnames(m)), dimnames(m))
+    else as(m[, keep], "dgCMatrix")
+    list(counts = counts,
          xy = as.matrix(meta[i, c(a$x_col, a$y_col)]),
          sample = as.character(meta[[a$sample_col]][i]),
          truth = if (nzchar(a$truth_col)) as.character(meta[[a$truth_col]][i]))

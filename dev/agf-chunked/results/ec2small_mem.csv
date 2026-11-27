@@ -1,0 +1,7 @@
+timestamp,peak_pss_gb,peak_procs,exit_code,command
+2026-11-27T23:04:11+00:00,9.07,3,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/data/abca4/abca4.rds method=rsvd group=TRUE num_cores=2 tag=abca4 out=dev/agf-chunked/results/ec2small_bench.csv"
+2026-11-27T23:05:31+00:00,8.93,3,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/data/abca4/abca4.rds method=gram group=TRUE num_cores=2 tag=abca4 out=dev/agf-chunked/results/ec2small_bench.csv"
+2026-11-27T23:07:27+00:00,9.21,3,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/data/xenium_prime_mbrain/xenium_prime_mbrain.rds method=rsvd group=FALSE num_cores=2 tag=xenium_prime out=dev/agf-chunked/results/ec2small_bench.csv"
+2026-11-27T23:07:55+00:00,3.48,1,0,"Rscript dev/agf-chunked/R/bench_scale.R data=dlpfc:151673 method=gram num_cores=1 tag=blas_dlpfc out=dev/agf-chunked/results/ec2small_bench.csv"
+2026-11-27T23:08:21+00:00,3.48,1,0,"Rscript dev/agf-chunked/R/bench_scale.R data=dlpfc:151673 method=rsvd n_iter=8 num_cores=1 tag=blas_dlpfc out=dev/agf-chunked/results/ec2small_bench.csv"
+2026-11-27T23:12:55+00:00,10.07,1,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/data/xenium_prime_mbrain/xenium_prime_mbrain.rds method=gram group=FALSE num_cores=1 chunk_size=2000 tag=xenium_prime out=dev/agf-chunked/results/ec2small_bench.csv"
