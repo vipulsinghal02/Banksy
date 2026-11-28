@@ -1,0 +1,2 @@
+timestamp,peak_pss_gb,peak_procs,exit_code,command
+2026-11-28T02:49:27+00:00,56.61,17,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/abca4_x7.rds M=1 method=gram group=TRUE num_cores=16 chunk_size=10000 tag=fix_gc_knn save_emb=/home/ubuntu/tiles/emb_abca4_x7_M1_gram_fix.rds out=dev/agf-chunked/results/ec2big_fix_bench.csv"

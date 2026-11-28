@@ -97,7 +97,8 @@
                          paste(k_geom, collapse = ', '), ')')
     t0 <- proc.time()[["elapsed"]]
     knn <- lapply(k_geom, function(kg)
-        .agfNeighbors(locs, group_idx, kg, spatial_mode, ...))
+        .agfNeighbors(locs, group_idx, kg, spatial_mode,
+                      num_cores = ctrl$num_cores, ...))
     t_neighbors <- proc.time()[["elapsed"]] - t0
 
     prep <- .agfPrepare(
@@ -130,12 +131,15 @@
 
 # kNN over all cells, or per group with indices mapped back to the full
 # object. Per-group neighbours equal global ones when samples do not overlap
-# in space, and avoid pairing cells across samples when they do.
-.agfNeighbors <- function(locs, group_idx, k_geom, spatial_mode, ...) {
+# in space, and avoid pairing cells across samples when they do. Groups are
+# searched in parallel (forked, unix) when num_cores > 1: the search is
+# single-threaded, and was most of the run time with many samples.
+.agfNeighbors <- function(locs, group_idx, k_geom, spatial_mode,
+                          num_cores = 1L, ...) {
     if (is.null(group_idx))
         return(computeNeighbors(locs, spatial_mode = spatial_mode,
                                 k_geom = k_geom, verbose = FALSE, ...))
-    parts <- lapply(group_idx, function(cid) {
+    one <- function(cid) {
         d <- computeNeighbors(locs[cid, , drop = FALSE],
                               spatial_mode = spatial_mode, k_geom = k_geom,
                               verbose = FALSE, ...)
@@ -145,7 +149,21 @@
         to[to > 0] <- cid[to[to > 0]]
         data.table(from = from, to = to, weight = d[["weight"]],
                    phi = as.numeric(d[["phi"]]))
-    })
+    }
+    nc <- min(as.integer(num_cores), length(group_idx))
+    if (nc <= 1L || .Platform$OS.type != "unix") {
+        parts <- lapply(group_idx, one)
+    } else {
+        parts <- parallel::mclapply(group_idx, one, mc.cores = nc,
+                                    mc.preschedule = FALSE)
+        for (p in parts) {
+            if (is.null(p))
+                stop('a neighbour-search worker was killed, most likely ',
+                     'out of memory: lower num_cores')
+            if (inherits(p, 'try-error'))
+                stop('a neighbour-search worker failed: ', as.character(p))
+        }
+    }
     rbindlist(parts)
 }
 
@@ -273,7 +291,16 @@
 .agfMapChunks <- function(chunks, f, combine, num_cores = 1L) {
     run <- function(ts) {
         acc <- NULL
-        for (t in ts) acc <- combine(acc, f(chunks[[t]], t))
+        for (t in ts) {
+            acc <- combine(acc, f(chunks[[t]], t))
+            # Collect the chunk's dense temporaries now. A forked worker
+            # inherits the master's GC trigger, sized for its large heap, so
+            # without this the garbage of one chunk after another piles up to
+            # about the master's size in every worker (measured on 1M Xenium
+            # cells, 4 workers: 49 -> 35 GB peak, no slower, same result).
+            # A young-generation collection is cheap.
+            gc(verbose = FALSE, full = FALSE)
+        }
         acc
     }
     if (num_cores <= 1L || length(chunks) == 1L)

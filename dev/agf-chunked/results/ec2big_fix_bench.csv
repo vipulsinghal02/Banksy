@@ -1,0 +1,2 @@
+"tag","data","n_cells","n_genes","assay_class","layout","copies","group","n_groups","M","method","n_iter","oversample","chunk_size","n_chunks","num_cores","passes","t_load","t_total","t_neighbors","t_stats","t_pass_median","captured","peak_rss_master_mb","plan_peak_gb","plan_per_worker_gb","host"
+"fix_gc_knn","rds:/home/ubuntu/tiles/abca4_x7.rds",1138046,1122,"dgCMatrix","separate",7,TRUE,21,1,"gram",4,10,10000,114,16,3,8.328,74.767,21.381,11.551,16.604,0.200776973765444,8402.33203125,50.9522120704,2.874079296,"ip-172-31-62-246"

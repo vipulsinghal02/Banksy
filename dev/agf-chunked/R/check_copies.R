@@ -30,6 +30,7 @@ a <- parse_args(list(
     data = "", lambda = 0.2, k_geom = c(15, 30), npcs = 20, method = "rsvd",
     n_iter = 4, oversample = 10, chunk_size = 0, num_cores = 1,
     group = FALSE, emb = "", max_copies = 20, knn_k = 20, tag = "", M = 1,
+    ref_cores = 8,
     out = "dev/agf-chunked/results/copies.csv"))
 stopifnot("give data=" = nzchar(a$data))
 
@@ -75,7 +76,9 @@ sub <- se[, ref_cells]
 assay(sub, "data") <- as(assay(sub, "data"), "dgCMatrix")
 log_msg("reference: ", length(ref_cells), " cells (copies ",
         paste(ref_tiles, collapse = ", "), ")")
-ref <- agf(sub, 1L, 0)
+# Workers do not change the result (tested to 1e-8); they only make the
+# reference, which is n_ref cells from scratch, faster
+ref <- agf(sub, as.integer(min(a$ref_cores, parallel::detectCores())), 0)
 in_first <- which(sub$tile == 1L)
 ref_emb <- ref$emb[in_first, , drop = FALSE]
 ref_key <- key[ref_cells][in_first]
@@ -86,7 +89,11 @@ all_tiles <- sort(unique(se$tile))
 pick <- unique(all_tiles[round(seq(1, length(all_tiles),
                                    length.out = min(a$max_copies,
                                                     length(all_tiles))))])
-rows <- lapply(pick, function(t) {
+# Each copy's comparison includes an exact 20-NN search in PC space, close to
+# brute force in 20 dimensions (~47 s per 160k cells): run copies in parallel
+rows <- parallel::mclapply(pick, mc.cores = as.integer(
+        min(a$ref_cores, length(pick), parallel::detectCores())),
+    FUN = function(t) {
     i <- which(se$tile == t)
     i <- i[match(ref_key, key[i])]
     if (anyNA(i)) stop("copy ", t, " is missing cells of the reference")
@@ -103,6 +110,9 @@ rows <- lapply(pick, function(t) {
         jaccard = knn_jaccard(ref_knn, knn_index(e, a$knn_k)),
         t_big = t_big)
 })
+bad <- vapply(rows, function(r) !is.data.frame(r), logical(1))
+if (any(bad)) stop("comparison failed for copies ", toString(pick[bad]), ": ",
+                   toString(unique(vapply(rows[bad], as.character, ""))))
 res <- do.call(rbind, rows)
 for (k in seq_len(nrow(res))) append_csv(res[k, ], a$out)
 

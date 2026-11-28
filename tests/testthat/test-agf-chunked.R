@@ -247,3 +247,12 @@ test_that("planBanksyAGF charges M = 0 less than M = 1", {
     expect_lt(p0$per_worker_gb, p1$per_worker_gb)
     expect_lt(p0$fixed_gb, p1$fixed_gb)
 })
+
+test_that("parallel per-group neighbour search equals the serial one", {
+    skip_on_os("windows")
+    locs <- spatialCoords(both)
+    gi <- split(seq_len(ncol(both)), both$sample)
+    s <- .agfNeighbors(locs, gi, 15L, "kNN_median", num_cores = 1L)
+    p <- .agfNeighbors(locs, gi, 15L, "kNN_median", num_cores = 2L)
+    expect_equal(p, s)
+})
