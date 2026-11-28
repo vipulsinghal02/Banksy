@@ -61,7 +61,7 @@ and recommends \code{chunk_size} and \code{num_cores} for a machine.
 
 Memory has three parts. Fixed: the expression matrix (unless on disk, e.g.
 BPCells), three sparse neighbour matrices, about 1.5 GB of R overhead, and
-the output. Per worker: about five dense buffers of
+the output. Per worker: about 1 GB of R overhead plus five dense buffers of
 \code{3 * n_genes x chunk_size} doubles (plus a \code{3 * n_genes} square
 matrix for \code{method = "gram"}). Workers share the fixed part, so
 memory grows with \code{num_cores} only through the per-worker part.

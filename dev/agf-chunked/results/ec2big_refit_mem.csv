@@ -1,0 +1,7 @@
+timestamp,peak_pss_gb,peak_procs,exit_code,command
+2026-11-28T04:22:36+00:00,29.84,5,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/abca4_x7.rds M=1 method=gram group=TRUE num_cores=4 chunk_size=10000 tag=refit1 out=dev/agf-chunked/results/ec2big_refit_bench.csv"
+2026-11-28T04:24:01+00:00,52.44,17,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/abca4_x7.rds M=0 method=rsvd group=TRUE num_cores=16 chunk_size=20000 tag=refit2 out=dev/agf-chunked/results/ec2big_refit_bench.csv"
+2026-11-28T04:26:17+00:00,84.23,17,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/abca4_x7.rds M=1 method=rsvd group=TRUE num_cores=16 chunk_size=20000 tag=refit3 out=dev/agf-chunked/results/ec2big_refit_bench.csv"
+2026-11-28T04:32:20+00:00,52.89,9,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/xen_x16.rds M=0 method=gram group=TRUE num_cores=8 chunk_size=2000 tag=refit4 out=dev/agf-chunked/results/ec2big_refit_bench.csv"
+2026-11-28T04:42:55+00:00,32.66,5,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/xen_x16.rds M=0 method=gram group=TRUE num_cores=4 chunk_size=2000 tag=refit5 out=dev/agf-chunked/results/ec2big_refit_bench.csv"
+2026-11-28T04:52:48+00:00,43.45,9,0,"Rscript dev/agf-chunked/R/bench_scale.R data=rds:/home/ubuntu/tiles/xen_x16.rds M=1 method=rsvd group=TRUE num_cores=8 chunk_size=2000 tag=refit6 out=dev/agf-chunked/results/ec2big_refit_bench.csv"

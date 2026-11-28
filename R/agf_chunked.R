@@ -285,26 +285,44 @@
     R
 }
 
+# Growth of R's memory in use (MB) in a chunk worker that triggers a full
+# garbage collection; see .agfMapChunks. Option Banksy.agf_gc_mb overrides.
+.agfGcMb <- function() getOption('Banksy.agf_gc_mb', 256)
+
 # Run f(J, t) over all chunks and fold the results with combine(acc, x)
 # (combine(NULL, x) must return x). With num_cores > 1, chunks are dealt
 # round-robin to forked workers, each folding its own share.
 .agfMapChunks <- function(chunks, f, combine, num_cores = 1L) {
-    run <- function(ts) {
+    run <- function(ts, forked = TRUE) {
         acc <- NULL
+        floor_mb <- NULL
+        # the serial path runs in the master, whose own GC trigger fits
+        gc_mb <- if (forked) .agfGcMb() else Inf
         for (t in ts) {
             acc <- combine(acc, f(chunks[[t]], t))
             # Collect the chunk's dense temporaries now. A forked worker
-            # inherits the master's GC trigger, sized for its large heap, so
-            # without this the garbage of one chunk after another piles up to
-            # about the master's size in every worker (measured on 1M Xenium
-            # cells, 4 workers: 49 -> 35 GB peak, no slower, same result).
-            # A young-generation collection is cheap.
-            gc(verbose = FALSE, full = FALSE)
+            # inherits the master's GC trigger, sized for the master's large
+            # heap, so R alone would let the garbage of chunk after chunk
+            # pile up to about the master's size in every worker.
+            # A young-generation collection is cheap but misses buffers that
+            # survived one collection and were promoted; those still pile up
+            # (to 2-3x the planner's per-worker estimate). A full collection
+            # frees them but costs time in proportion to the inherited heap,
+            # so run one only when memory in use has grown by gc_mb since the
+            # last one. Measured on 1M ABCA-4 cells, M = 1 gram, 4 workers,
+            # peak / time: young only 23.4 GB / 170 s; full every chunk
+            # 17.0 GB / 207 s; full after 256 MB of growth 18.8 GB / 181 s.
+            used <- sum(gc(verbose = FALSE, full = FALSE)[, 2L])
+            if (is.null(floor_mb)) {
+                floor_mb <- used
+            } else if (used > floor_mb + gc_mb) {
+                floor_mb <- sum(gc(verbose = FALSE, full = TRUE)[, 2L])
+            }
         }
         acc
     }
     if (num_cores <= 1L || length(chunks) == 1L)
-        return(run(seq_along(chunks)))
+        return(run(seq_along(chunks), forked = FALSE))
     shares <- split(seq_along(chunks),
                     rep_len(seq_len(num_cores), length(chunks)))
     parts <- parallel::mclapply(shares, run, mc.cores = num_cores,
@@ -638,6 +656,10 @@
     out <- 8 * n_cells * (ell + npcs) * 2
     list(F = F, ell = ell, x = x, nbr = nbr, build = build, out = out,
          per_cell = 5 * 8 * F,
+         # each forked worker's own R overhead: garbage up to the full-GC
+         # threshold (.agfGcMb) and pages of the master's heap that it
+         # touches; measured 0.8-1.2 GB after the GC fix
+         worker = 1e9,
          gram = if (method == "gram") 2 * 8 * F^2 else 0,
          base = 1.5e9)
 }
@@ -656,7 +678,7 @@
                          M = if (is.null(knn1)) 0L else 1L)
     # X is already in memory and counted by R; count only what the run adds
     peak <- m$base + m$nbr + m$out +
-        ctrl$num_cores * (m$per_cell * chunk_size + m$gram)
+        ctrl$num_cores * (m$worker + m$per_cell * chunk_size + m$gram)
     if (peak > 0.9 * ram * 1e9)
         warning(sprintf(paste0(
             'estimated peak %.0f GB is close to or above RAM (%.0f GB): ',
@@ -689,7 +711,7 @@
 #'
 #' Memory has three parts. Fixed: the expression matrix (unless on disk, e.g.
 #' BPCells), three sparse neighbour matrices, about 1.5 GB of R overhead, and
-#' the output. Per worker: about five dense buffers of
+#' the output. Per worker: about 1 GB of R overhead plus five dense buffers of
 #' \code{3 * n_genes x chunk_size} doubles (plus a \code{3 * n_genes} square
 #' matrix for \code{method = "gram"}). Workers share the fixed part, so
 #' memory grows with \code{num_cores} only through the per-worker part.
@@ -754,7 +776,7 @@ planBanksyAGF <- function(n_cells, n_genes, ram_gb = NULL, cores = NULL,
     }
     pick <- NULL
     for (c in c(20000, 10000, 5000, 2000, 1000, 500)) {
-        per_worker <- m$per_cell * min(c, n_cells) + m$gram
+        per_worker <- m$worker + m$per_cell * min(c, n_cells) + m$gram
         w <- min(cores, floor(budget / per_worker))
         if (is.null(pick) || w > pick$w) pick <- list(c = min(c, n_cells),
                                                      w = w, pw = per_worker)
