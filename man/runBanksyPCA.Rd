@@ -85,8 +85,11 @@ parallel kNN via mclapply. Only used when \code{lazy=TRUE} and
 \code{group} is not NULL. With the AGF, also the number of workers that
 process chunks in parallel (unless set in \code{agf_control}).}
 
-\item{agf_control}{A list of settings for the lazy AGF path, used when
-\code{lazy=TRUE} and the AGF is requested. Entries (defaults in
+\item{agf_control}{A list of settings for the chunked lazy path, used when
+\code{lazy=TRUE} and the AGF is requested. Without the AGF (M = 0),
+\code{lazy=TRUE} uses the sparse operator unless \code{method} is given
+here, in which case the chunked path runs on the own and mean blocks
+only. Entries (defaults in
 brackets): \code{method} ["rsvd"] or "gram"; \code{n_iter} [4], the
 number of power passes (the maximum, if \code{tol} is set);
 \code{oversample} [10], extra subspace dimensions beyond \code{npcs};

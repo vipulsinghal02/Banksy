@@ -161,3 +161,89 @@ test_that("planBanksyAGF recommends a configuration that fits", {
     expect_warning(planBanksyAGF(1e7, 5000, ram_gb = 512, cores = 8,
                                  verbose = FALSE), "2\\^31")
 })
+
+# --- M = 0: chunked path without the AGF -------------------------------------
+
+pca_name0 <- sprintf("PCA_M0_lam%s", lambda)
+
+dense_pca0 <- function(se, ...) {
+    ref <- computeBanksy(se, assay_name = "counts", compute_agf = FALSE,
+                         k_geom = k_geom[1], verbose = FALSE)
+    reducedDim(suppressMessages(runBanksyPCA(
+        ref, use_agf = FALSE, lambda = lambda, npcs = npcs, lazy = FALSE,
+        seed = 1000, ...)), pca_name0)
+}
+
+lazy_pca0 <- function(se, ...) {
+    out <- suppressMessages(runBanksyPCA(
+        se, assay_name = "counts", use_agf = FALSE, lambda = lambda,
+        npcs = npcs, k_geom = k_geom[1], lazy = TRUE, verbose = FALSE, ...))
+    list(emb = reducedDim(out, pca_name0), meta = metadata(out))
+}
+
+test_that("M = 0 chunks rebuild the BANKSY matrix exactly", {
+    ref <- computeBanksy(spe, assay_name = "counts", compute_agf = FALSE,
+                         k_geom = k_geom[1], verbose = FALSE)
+    z_ref <- unname(as.matrix(getBanksyMatrix(
+        ref, M = 0, lambda = lambda, scale = TRUE, verbose = FALSE)))
+    locs <- spatialCoords(spe)
+    knn0 <- computeNeighbors(locs, k_geom = k_geom[1])
+    ctrl <- .agfControl(list(chunk_size = 137L), npcs, NULL)
+    prep <- .agfPrepare(counts(spe), knn0, NULL, locs, NULL,
+                        scale = TRUE, split_scale = FALSE, ctrl = ctrl,
+                        npcs = npcs, seed = NULL, verbose = FALSE)
+    expect_equal(prep$F, 2L * nrow(spe))
+    expect_equal(.agfFullMatrix(prep, lambda), z_ref, tolerance = 1e-10)
+    # The C++ sparse kernel gives the same chunk as the dense path
+    xs <- as(counts(spe), "dgCMatrix")
+    J <- c(5L, 1L, 300L, 1200L, 77L)
+    expect_equal(.agfChunkRaw(xs, prep$mats, J),
+                 .agfChunkRaw(counts(spe), prep$mats, J), tolerance = 1e-12)
+})
+
+test_that("M = 0 gram matches the dense path and the sparse operator", {
+    e_dense <- dense_pca0(spe)
+    g <- lazy_pca0(spe, agf_control = list(method = "gram",
+                                           chunk_size = 400L))
+    expect_equal(dim(g$emb), dim(e_dense))
+    expect_lt(sin_theta(e_dense, g$emb, npcs - 2L), 1e-4)
+    expect_equal(sqrt(colSums(g$emb^2)), sqrt(colSums(e_dense^2)),
+                 tolerance = 1e-6, ignore_attr = TRUE)
+    expect_equal(g$meta$BANKSY_agf[[sprintf("lam%s", lambda)]]$method, "gram")
+    # Without agf_control$method, M = 0 still takes the sparse operator
+    op <- lazy_pca0(spe)
+    expect_null(op$meta$BANKSY_agf)
+    expect_lt(sin_theta(op$emb, g$emb, npcs - 2L), 1e-4)
+})
+
+test_that("M = 0 gram matches the dense path unscaled and per group", {
+    expect_lt(sin_theta(dense_pca0(spe, scale = FALSE),
+                        lazy_pca0(spe, scale = FALSE,
+                                  agf_control = list(method = "gram"))$emb,
+                        npcs - 2L), 1e-4)
+    expect_lt(sin_theta(dense_pca0(both, group = "sample"),
+                        lazy_pca0(both, group = "sample",
+                                  agf_control = list(method = "gram"))$emb,
+                        npcs - 2L), 1e-4)
+})
+
+test_that("M = 0 rsvd recovers the leading PCs", {
+    for (grouped in c(FALSE, TRUE)) {
+        se <- if (grouped) both else spe
+        grp <- if (grouped) "sample" else NULL
+        e_ref <- lazy_pca0(se, group = grp,
+                           agf_control = list(method = "gram"))$emb
+        e_rsvd <- lazy_pca0(se, group = grp,
+                            agf_control = list(method = "rsvd",
+                                               n_iter = 8L))$emb
+        expect_lt(sin_theta(e_ref, e_rsvd, 4L), 1e-3)
+    }
+})
+
+test_that("planBanksyAGF charges M = 0 less than M = 1", {
+    p1 <- planBanksyAGF(1e6, 2000, ram_gb = 64, cores = 8, verbose = FALSE)
+    p0 <- planBanksyAGF(1e6, 2000, ram_gb = 64, cores = 8, verbose = FALSE,
+                        M = 0)
+    expect_lt(p0$per_worker_gb, p1$per_worker_gb)
+    expect_lt(p0$fixed_gb, p1$fixed_gb)
+})

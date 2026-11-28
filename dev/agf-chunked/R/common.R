@@ -115,15 +115,29 @@ ari <- function(a, b) {
 
 # Chunked AGF PCA through the public API. Returns the embedding, the wall time
 # and the solver diagnostics.
+# M = 1: chunked AGF path. M = 0: the chunked path without the AGF when
+# method is "rsvd" or "gram", or Joseph's sparse operator (irlba) when
+# method = "lazy"; the operator has no chunk settings, so ... is dropped and
+# num_cores only parallelises the per-group kNN.
 run_agf <- function(se, lambda, npcs, k_geom, assay_name, group = NULL,
-                    seed = NULL, num_cores = 1L, ...) {
+                    seed = NULL, num_cores = 1L, M = 1L, method = "rsvd",
+                    ...) {
     t0 <- proc.time()[["elapsed"]]
-    out <- runBanksyPCA(se, assay_name = assay_name, use_agf = TRUE,
-                        lambda = lambda, npcs = npcs, k_geom = k_geom,
-                        lazy = TRUE, group = group, seed = seed,
-                        verbose = FALSE, agf_control = list(
-                            num_cores = num_cores, ...))
-    nm <- sprintf("PCA_M1_lam%s", lambda)
+    if (M == 0L && method == "lazy") {
+        out <- runBanksyPCA(se, assay_name = assay_name, use_agf = FALSE,
+                            lambda = lambda, npcs = npcs,
+                            k_geom = k_geom[1], lazy = TRUE, group = group,
+                            seed = seed, num_cores = num_cores,
+                            verbose = FALSE)
+    } else {
+        out <- runBanksyPCA(se, assay_name = assay_name, M = M,
+                            lambda = lambda, npcs = npcs,
+                            k_geom = if (M == 0L) k_geom[1] else k_geom,
+                            lazy = TRUE, group = group, seed = seed,
+                            verbose = FALSE, agf_control = list(
+                                num_cores = num_cores, method = method, ...))
+    }
+    nm <- sprintf("PCA_M%d_lam%s", M, lambda)
     list(emb = reducedDim(out, nm),
          time = proc.time()[["elapsed"]] - t0,
          diag = metadata(out)$BANKSY_agf[[sprintf("lam%s", lambda)]])

@@ -17,7 +17,7 @@
 #       emb=/data/tiles20_emb.rds out=dev/agf-chunked/results/copies.csv
 #
 # emb= reuses an embedding saved by bench_scale.R save_emb=..., which must
-# have been run with the same method, n_iter, oversample, npcs, lambda,
+# have been run with the same M, method, n_iter, oversample, npcs, lambda,
 # k_geom and group; otherwise the big run is done here. Appends one row per
 # checked copy (at most max_copies, evenly spread, always the first and last)
 # and prints the worst. Pass: sin_all <= 1e-6 and jaccard >= 0.999 for every
@@ -29,7 +29,7 @@ source("dev/agf-chunked/R/load_data.R")
 a <- parse_args(list(
     data = "", lambda = 0.2, k_geom = c(15, 30), npcs = 20, method = "rsvd",
     n_iter = 4, oversample = 10, chunk_size = 0, num_cores = 1,
-    group = FALSE, emb = "", max_copies = 20, knn_k = 20, tag = "",
+    group = FALSE, emb = "", max_copies = 20, knn_k = 20, tag = "", M = 1,
     out = "dev/agf-chunked/results/copies.csv"))
 stopifnot("give data=" = nzchar(a$data))
 
@@ -48,7 +48,8 @@ key <- paste(se$source, se$orig)
 
 agf <- function(x, num_cores, chunk_size)
     run_agf(x, a$lambda, a$npcs, a$k_geom, "data", group = group,
-            num_cores = num_cores, method = a$method, n_iter = a$n_iter,
+            num_cores = num_cores, M = a$M, method = a$method,
+            n_iter = a$n_iter,
             oversample = a$oversample,
             chunk_size = if (chunk_size > 0) chunk_size else NULL)
 
@@ -93,7 +94,7 @@ rows <- lapply(pick, function(t) {
     data.frame(
         tag = a$tag, data = a$data, layout = tiles$layout,
         noise = tiles$noise, n_cells = ncol(se), copies = tiles$copies,
-        method = a$method, n_iter = a$n_iter, group = a$group,
+        M = a$M, method = a$method, n_iter = a$n_iter, group = a$group,
         num_cores = a$num_cores, chunk_size = a$chunk_size, copy = t,
         sin_all = sin_theta(ref_emb, e, a$npcs),
         sin5 = sin_theta(ref_emb, e, min(5L, a$npcs)),

@@ -15,6 +15,11 @@
 #   gram  feature covariance Z Z^T accumulated over chunks, then eigen().
 #         3 passes, F x F working memory per worker. Exact.
 #
+# The same machinery runs without the AGF (M = 0) when a chunked solver is
+# requested: chunks are then rbind(own, H0) and F = 2 * n_genes. This is the
+# exact covariance route (gram) and a randomized one (rsvd) next to the
+# sparse-operator irlba path in lazy.R.
+#
 # F = 3 * n_genes is the number of BANKSY features. Peak memory is the sparse
 # inputs (X and three n x n neighbour matrices) plus, per worker, a few dense
 # F x chunk_size buffers.
@@ -51,11 +56,15 @@
     ctrl
 }
 
-# lazy = TRUE, M = 1 branch of runBanksyPCA
-.runBanksyPCA_agf <- function(se, lambda, npcs, assay_name, scale, group,
-                              seed, coord_names, k_geom, spatial_mode,
+# lazy = TRUE branch of runBanksyPCA for M = 1, and for M = 0 when a chunked
+# solver is requested. M = 0 builds only rbind(own, H0): F = 2 * n_genes, one
+# neighbour set (k_geom[1]); the solvers are unchanged.
+.runBanksyPCA_agf <- function(se, M = 1L, lambda, npcs, assay_name, scale,
+                              group, seed, coord_names, k_geom, spatial_mode,
                               split_scale, num_cores, agf_control, verbose,
                               ...) {
+    M <- as.integer(M)
+    stopifnot(M %in% c(0L, 1L))
     if (is.null(assay_name)) {
         assay_name <- SummarizedExperiment::assayNames(se)[1]
         if (verbose) message('Using assay: ', assay_name)
@@ -64,9 +73,15 @@
     # column subsetting (dgCMatrix, base matrix, BPCells, DelayedArray)
     data_own <- assay(se, assay_name)
     locs <- getLocs(se, coord_names)
-    if (length(k_geom) == 1L) k_geom <- rep(k_geom, 2L)
-    if (length(k_geom) != 2L)
-        stop('k_geom must have length 1 or 2 when use_agf = TRUE')
+    if (M == 0L) {
+        # Same convention as the sparse-operator path: the mean
+        # neighbourhood uses the first k_geom
+        k_geom <- k_geom[1L]
+    } else {
+        if (length(k_geom) == 1L) k_geom <- rep(k_geom, 2L)
+        if (length(k_geom) != 2L)
+            stop('k_geom must have length 1 or 2 when use_agf = TRUE')
+    }
     ctrl <- .agfControl(agf_control, npcs, num_cores)
 
     if (!is.null(group)) {
@@ -86,7 +101,7 @@
     t_neighbors <- proc.time()[["elapsed"]] - t0
 
     prep <- .agfPrepare(
-        data_own, knn[[1]], knn[[2]], locs, group_idx,
+        data_own, knn[[1]], if (M == 1L) knn[[2]], locs, group_idx,
         scale = scale, split_scale = !is.null(group) && split_scale,
         ctrl = ctrl, npcs = npcs, seed = seed, verbose = verbose)
     rm(knn)
@@ -100,7 +115,7 @@
         pca_x <- res$embeddings
         colnames(pca_x) <- paste0("PC", seq_len(npcs))
         attr(pca_x, "percentVar") <- 100 * res$d^2 / sum(res$d^2)
-        reducedDim(se, sprintf("PCA_M1_lam%s", lam)) <- pca_x
+        reducedDim(se, sprintf("PCA_M%d_lam%s", M, lam)) <- pca_x
         metadata(se)$BANKSY_agf[[sprintf("lam%s", lam)]] <- res$diagnostics
     }
 
@@ -108,6 +123,7 @@
     metadata(se)$BANKSY_params$npcs <- npcs
     metadata(se)$BANKSY_params$k_geom <- k_geom
     metadata(se)$BANKSY_params$agf_control <- ctrl
+    metadata(se)$BANKSY_params$M <- M
     if (verbose) message('Done.')
     se
 }
@@ -147,6 +163,7 @@
     k0 <- filt(knn0)
     W0 <- sparseMatrix(i = k0$to, j = k0$from, x = k0$w,
                        dims = c(n_cells, n_cells))
+    if (is.null(knn1)) return(list(W0 = W0))  # M = 0: no AGF
     k1 <- filt(knn1)
     re <- k1$w * cos(k1$phi)
     im <- k1$w * sin(k1$phi)
@@ -200,11 +217,15 @@
     if (is.matrix(x) || inherits(x, 'dgCMatrix')) x else as(x, 'dgCMatrix')
 }
 
-# Raw (unscaled) BANKSY columns for cells J: rbind(own, H0, H1), F x |J|.
+# Raw (unscaled) BANKSY columns for cells J: rbind(own, H0, H1), F x |J|;
+# rbind(own, H0) when mats has no AGF coefficients (M = 0).
 .agfChunkRaw <- function(X, mats, J) {
     nj <- length(J)
-    W <- cbind(mats$W0[, J, drop = FALSE], mats$Cre[, J, drop = FALSE],
-               mats$Cim[, J, drop = FALSE])
+    agf <- !is.null(mats$Cre)
+    W <- if (agf) cbind(mats$W0[, J, drop = FALSE],
+                        mats$Cre[, J, drop = FALSE],
+                        mats$Cim[, J, drop = FALSE])
+         else mats$W0[, J, drop = FALSE]
     if (inherits(X, 'dgCMatrix')) {
         # In-memory sparse X: scatter-add each neighbour's nonzeros straight
         # into a dense result (C++). Work scales with nnz, not with g.
@@ -221,10 +242,15 @@
         P <- as.matrix(Xn %*% W)
         own <- Xn[, match(J, nb), drop = FALSE]
     }
-    re <- P[, nj + seq_len(nj), drop = FALSE]
-    im <- P[, 2L * nj + seq_len(nj), drop = FALSE]
-    out <- rbind(own, abs(P[, seq_len(nj), drop = FALSE]),
-                 sqrt(re * re + im * im))
+    # abs() as in computeHarmonics; a no-op for non-negative X
+    h0 <- abs(P[, seq_len(nj), drop = FALSE])
+    if (agf) {
+        re <- P[, nj + seq_len(nj), drop = FALSE]
+        im <- P[, 2L * nj + seq_len(nj), drop = FALSE]
+        out <- rbind(own, h0, sqrt(re * re + im * im))
+    } else {
+        out <- rbind(own, h0)
+    }
     dimnames(out) <- NULL
     out
 }
@@ -310,10 +336,12 @@
                         ctrl, npcs, seed, verbose) {
     n_genes <- nrow(X)
     n_cells <- ncol(X)
-    F <- 3L * n_genes
+    M <- if (is.null(knn1)) 0L else 1L
+    n_blocks <- M + 2L                     # own, H0 (, H1)
+    F <- n_blocks * n_genes
     ell <- as.integer(min(npcs + ctrl$oversample, F, n_cells))
     if (npcs >= min(F, n_cells))
-        stop('npcs must be < min(3 * n_genes, n_cells)')
+        stop('npcs must be < min(', n_blocks, ' * n_genes, n_cells)')
 
     cell_group <- NULL
     if (!is.null(group_idx)) {
@@ -335,7 +363,8 @@
     chunk_size <- as.integer(min(chunk_size, n_cells))
     .agfCheckMemory(X, n_cells, n_genes, npcs, ctrl, chunk_size, knn0, knn1)
     chunks <- .agfChunks(locs, chunk_size, cell_group)
-    if (verbose) message('BANKSY AGF: ', n_cells, ' cells, ', F,
+    if (verbose) message('BANKSY M = ', M, ' (chunked): ', n_cells,
+                         ' cells, ', F,
                          ' features, ', length(chunks), ' chunks of <= ',
                          chunk_size, ' cells, ', ctrl$num_cores, ' worker(s)')
 
@@ -381,13 +410,16 @@
     list(X = X, mats = mats, chunks = chunks, chunk_size = chunk_size,
          mu = mu, inv_sd = inv_sd, m2 = vapply(st, `[[`, numeric(F), 'm2'),
          cell_group = stat_group, n_genes = n_genes, n_cells = n_cells,
-         F = F, ell = ell, seed = seed, scale = scale,
+         M = M, F = F, ell = ell, seed = seed, scale = scale,
          T = acc$T, P = P, n_total = n_cells, t_stats = t_stats,
          gene_names = rownames(X), cell_names = colnames(X))
 }
 
 .agfScaling <- function(prep, lambda) {
-    a <- rep(getLambdas(lambda, n_harmonics = 2), each = prep$n_genes)
+    # Block weights sqrt(c(1 - lambda, lambda)) for M = 0, and
+    # sqrt(c(1 - lambda, 2 lambda / 3, lambda / 3)) for M = 1
+    a <- rep(getLambdas(lambda, n_harmonics = prep$M + 1L),
+             each = prep$n_genes)
     list(mu = prep$mu, d = a * prep$inv_sd, cell_group = prep$cell_group)
 }
 
@@ -544,7 +576,8 @@
     gn <- prep$gene_names
     if (is.null(gn)) gn <- paste0("gene", seq_len(prep$n_genes))
     rownames(emb) <- prep$cell_names
-    rownames(loadings) <- c(gn, paste0(gn, "_H0"), paste0(gn, "_H1"))
+    rownames(loadings) <- c(gn, paste0(gn, "_H0"),
+                            if (prep$M == 1L) paste0(gn, "_H1"))
     colnames(emb) <- colnames(loadings) <- paste0("PC", seq_len(ncol(emb)))
     list(embeddings = emb, loadings = loadings, d = d,
          diagnostics = diagnostics)
@@ -564,16 +597,17 @@
 
 # Bytes of the pieces of a lazy AGF run (see planBanksyAGF for the model)
 .agfMemoryModel <- function(n_cells, n_genes, density, k_geom, npcs,
-                            oversample, x_on_disk, method) {
-    F <- 3 * n_genes
+                            oversample, x_on_disk, method, M = 1L) {
+    F <- (M + 2) * n_genes
     ell <- npcs + oversample
     if (length(k_geom) == 1L) k_geom <- rep(k_geom, 2L)
     # dgCMatrix: 8 (value) + 4 (row index) bytes per nonzero
     x <- if (x_on_disk) 0 else 12 * density * n_genes * n_cells
-    nbr <- 12 * n_cells * (k_geom[1] + 2 * k_geom[2])
+    # W0, plus Cre and Cim with the AGF
+    nbr <- 12 * n_cells * (k_geom[1] + if (M == 1L) 2 * k_geom[2] else 0)
     # kNN tables (from, to, weight, phi, distance) and sparseMatrix
     # construction copies; freed before the passes start
-    build <- 48 * n_cells * sum(k_geom)
+    build <- 48 * n_cells * (k_geom[1] + if (M == 1L) k_geom[2] else 0)
     out <- 8 * n_cells * (ell + npcs) * 2
     list(F = F, ell = ell, x = x, nbr = nbr, build = build, out = out,
          per_cell = 5 * 8 * F,
@@ -589,9 +623,10 @@
     on_disk <- !(is.matrix(X) || inherits(X, 'dgCMatrix'))
     density <- if (inherits(X, 'dgCMatrix'))
         length(X@x) / (as.double(n_genes) * n_cells) else 1
-    k <- c(nrow(knn0), nrow(knn1)) / n_cells
+    k <- c(nrow(knn0), if (!is.null(knn1)) nrow(knn1)) / n_cells
     m <- .agfMemoryModel(n_cells, n_genes, density, k, npcs,
-                         ctrl$oversample, on_disk, ctrl$method)
+                         ctrl$oversample, on_disk, ctrl$method,
+                         M = if (is.null(knn1)) 0L else 1L)
     # X is already in memory and counted by R; count only what the run adds
     peak <- m$base + m$nbr + m$out +
         ctrl$num_cores * (m$per_cell * chunk_size + m$gram)
@@ -650,6 +685,8 @@
 #' @param method "rsvd" or "gram".
 #' @param headroom Fraction of RAM to leave free.
 #' @param verbose Print a summary.
+#' @param M 1 (default) for the AGF, 0 for the chunked path without it
+#'   (\code{2 * n_genes} features, one neighbour matrix).
 #'
 #' @return Invisibly, a list with the recommended \code{chunk_size} and
 #'   \code{num_cores} and the memory breakdown in GB.
@@ -662,14 +699,15 @@ planBanksyAGF <- function(n_cells, n_genes, ram_gb = NULL, cores = NULL,
                           density = 0.1, k_geom = c(15, 30), npcs = 50,
                           oversample = 10, x_on_disk = FALSE,
                           method = c("rsvd", "gram"), headroom = 0.15,
-                          verbose = TRUE) {
+                          verbose = TRUE, M = 1L) {
     method <- match.arg(method)
+    stopifnot(M %in% c(0, 1))
     if (is.null(ram_gb)) ram_gb <- .availableRamGb()
     if (is.na(ram_gb)) stop('could not detect RAM; supply ram_gb')
     if (is.null(cores))
         cores <- max(1L, parallel::detectCores(logical = FALSE) - 1L)
     m <- .agfMemoryModel(n_cells, n_genes, density, k_geom, npcs,
-                         oversample, x_on_disk, method)
+                         oversample, x_on_disk, method, M = M)
     if (!x_on_disk && density * n_genes * n_cells > .Machine$integer.max)
         warning('about ', signif(density * n_genes * n_cells, 2),
                 ' nonzeros: over the 2^31 - 1 limit of an in-memory ',

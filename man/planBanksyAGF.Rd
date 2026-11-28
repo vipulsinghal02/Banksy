@@ -16,7 +16,8 @@ planBanksyAGF(
   x_on_disk = FALSE,
   method = c("rsvd", "gram"),
   headroom = 0.15,
-  verbose = TRUE
+  verbose = TRUE,
+  M = 1L
 )
 }
 \arguments{
@@ -43,6 +44,9 @@ planBanksyAGF(
 \item{headroom}{Fraction of RAM to leave free.}
 
 \item{verbose}{Print a summary.}
+
+\item{M}{1 (default) for the AGF, 0 for the chunked path without it
+(\code{2 * n_genes} features, one neighbour matrix).}
 }
 \value{
 Invisibly, a list with the recommended \code{chunk_size} and

@@ -63,8 +63,11 @@
 #'   parallel kNN via mclapply. Only used when \code{lazy=TRUE} and
 #'   \code{group} is not NULL. With the AGF, also the number of workers that
 #'   process chunks in parallel (unless set in \code{agf_control}).
-#' @param agf_control A list of settings for the lazy AGF path, used when
-#'   \code{lazy=TRUE} and the AGF is requested. Entries (defaults in
+#' @param agf_control A list of settings for the chunked lazy path, used when
+#'   \code{lazy=TRUE} and the AGF is requested. Without the AGF (M = 0),
+#'   \code{lazy=TRUE} uses the sparse operator unless \code{method} is given
+#'   here, in which case the chunked path runs on the own and mean blocks
+#'   only. Entries (defaults in
 #'   brackets): \code{method} ["rsvd"] or "gram"; \code{n_iter} [4], the
 #'   number of power passes (the maximum, if \code{tol} is set);
 #'   \code{oversample} [10], extra subspace dimensions beyond \code{npcs};
@@ -123,9 +126,12 @@ runBanksyPCA <- function(se,
         spatial_mode <- match.arg(spatial_mode)
         stopifnot("lambda values must be in [0,1]" =
                       all(lambda >= 0 & lambda <= 1))
-        if (lazy_M == 1) {
+        # M = 1 always takes the chunked path; M = 0 only when a chunked
+        # solver is asked for (agf_control$method), else the sparse operator
+        if (lazy_M == 1 || !is.null(agf_control$method)) {
             return(.runBanksyPCA_agf(
-                se, lambda = lambda, npcs = npcs, assay_name = assay_name,
+                se, M = lazy_M, lambda = lambda, npcs = npcs,
+                assay_name = assay_name,
                 scale = scale, group = group, seed = seed,
                 coord_names = coord_names, k_geom = k_geom,
                 spatial_mode = spatial_mode, split_scale = split_scale,
