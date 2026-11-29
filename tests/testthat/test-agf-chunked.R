@@ -351,3 +351,11 @@ test_that("large covariance matrices are passed through files exactly", {
     expect_equal(.agfGramCollect(list(H, path), 3L), G + 1)
     expect_false(file.exists(path))
 })
+
+test_that("statistics merge does not overflow for large groups", {
+    a <- list(n = 400000L, mean = 1, m2 = 4, min = 0, max = 2)
+    b <- list(n = 400000L, mean = 3, m2 = 4, min = 1, max = 5)
+    m <- .agfStatsMerge(a, b)
+    expect_true(is.finite(m$m2))
+    expect_equal(m$m2, 8 + 4 * 400000 * 400000 / 800000)
+})

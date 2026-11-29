@@ -447,7 +447,7 @@
 
 # Feature statistics of a chunk's columns cols (raw), for the Chan merge
 .agfStatsBlocks <- function(b, cols, s) {
-    n <- length(cols)
+    n <- as.double(length(cols))   # double: n_a * n_b overflows integer
     out <- list(n = n, mean = NULL, m2 = NULL, min = NULL, max = NULL)
     if (s > 0L) {
         S <- b$S[, cols, drop = FALSE]
@@ -548,17 +548,19 @@
 .agfStatsMerge <- function(a, b) {
     if (is.null(a)) return(b)
     if (is.null(b)) return(a)
-    n <- a$n + b$n
+    # counts as doubles: a$n * b$n exceeds .Machine$integer.max for groups
+    # of a few hundred thousand cells (Visium HD: 393,543 bins per sample)
+    n <- as.double(a$n) + as.double(b$n)
     delta <- b$mean - a$mean
     list(n = n,
          mean = a$mean + delta * (b$n / n),
-         m2 = a$m2 + b$m2 + delta * delta * (a$n * b$n / n),
+         m2 = a$m2 + b$m2 + delta * delta * (as.double(a$n) * b$n / n),
          min = pmin(a$min, b$min), max = pmax(a$max, b$max))
 }
 
 .agfStatsChunk <- function(R) {
     mu <- rowMeans(R)
-    list(n = ncol(R), mean = mu, m2 = rowSums((R - mu)^2),
+    list(n = as.double(ncol(R)), mean = mu, m2 = rowSums((R - mu)^2),
          min = MatrixGenerics::rowMins(R), max = MatrixGenerics::rowMaxs(R))
 }
 
