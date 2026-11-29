@@ -1,0 +1,603 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+\usetheme[progressbar=frametitle,numbering=fraction]{metropolis}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta,decorations.pathreplacing}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+
+\title{Randomized SVD, worked through}
+\subtitle{The iteration, and in what sense it is an SVD (no chunking)}
+\date{November 2026}
+\author{Vipul Singhal}
+
+% ---------------------------------------------------------------- colours
+\definecolor{cZ}{HTML}{D9D9D9}
+\definecolor{cQ}{HTML}{9C7FC9}
+\definecolor{cOm}{HTML}{8FBBD9}
+\definecolor{cY}{HTML}{C7B4E8}
+\definecolor{cB}{HTML}{F2CF5B}
+\definecolor{cU}{HTML}{A8D5A2}
+\definecolor{cRed}{HTML}{E15759}
+
+% ---------------------------------------------------------------- blocks
+\tikzset{
+  blk/.style={draw=black!65, line width=0.5pt, inner sep=0pt, outer sep=0pt,
+              font=\small},
+  dim/.style={font=\scriptsize, text=black!60},
+  flow/.style={-{Stealth[length=2mm]}, line width=0.7pt, black!60},
+}
+% \mat{name}{x}{y}{width cm}{height cm}{fill}{text}
+\newcommand{\mat}[7]{%
+  \node[blk, minimum width=#4cm, minimum height=#5cm, fill=#6] (#1) at (#2,#3) {#7};}
+\newcommand{\toplab}[2]{\node[dim, above=1pt] at (#1.north) {#2};}
+\newcommand{\leftlab}[2]{\node[dim, left=1pt] at (#1.west) {#2};}
+\newcommand{\botlab}[2]{\node[dim, below=1pt] at (#1.south) {#2};}
+\newcommand{\rightlab}[2]{\node[dim, right=1pt] at (#1.east) {#2};}
+
+\begin{document}
+
+\maketitle
+
+% =====================================================================
+\section{The iteration}
+
+\begin{frame}{Setup}
+\begin{columns}[c]
+\column{0.55\textwidth}
+\small
+\begin{itemize}
+  \item $Z$: the BANKSY matrix, $3g \times n$. Column $j$, written $z_j$, is cell $j$.
+  \item Every row of $Z$ is z-scored, so every row has mean 0.
+  \item Goal: the top $p$ (say 50) terms of the SVD $Z = U\Sigma V^{\top}$, where
+  \begin{itemize}
+    \item $U$ ($3g \times 3g$) has orthonormal columns $u_1, u_2, \dots$ (directions in feature space),
+    \item $\Sigma$ is diagonal with $\sigma_1 \ge \sigma_2 \ge \dots \ge 0$,
+    \item $V$ ($n \times 3g$) has orthonormal columns $v_1, v_2, \dots$ (directions in cell space).
+  \end{itemize}
+  \item We track $\ell = p + \text{oversampling}$ directions (say 60).
+\end{itemize}
+\column{0.45\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{Z}{0}{0}{4.0}{1.6}{cZ}{$Z$}
+  \toplab{Z}{$n$ cells}\leftlab{Z}{$3g$}
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Why PCA of the cells is the SVD of $Z$}
+\begin{enumerate}
+  \item Because every row of $Z$ has mean 0, the feature covariance matrix is $C = \frac{1}{n-1} Z Z^{\top}$.
+  \item Substitute the SVD: \ $ZZ^{\top} = U\Sigma V^{\top} V \Sigma U^{\top}$.
+  \item $V^{\top}V = I$ (orthonormal columns), so \ $ZZ^{\top} = U\Sigma^2U^{\top}$, \ and \ $C = U \,\frac{\Sigma^2}{n-1}\, U^{\top}$.
+  \item That is an eigendecomposition of $C$: the eigenvectors are $u_1, u_2, \dots$ and the eigenvalues are $\sigma_k^2/(n-1)$.
+  \item PCA is defined as: principal axes = eigenvectors of $C$, variance along axis $k$ = its eigenvalue. So the \textbf{loadings are $U$}.
+  \item A cell's score on axis $k$ is its coordinate along $u_k$: \ $u_k^{\top} z_j$. For all axes and cells at once: $U^{\top}Z = U^{\top}U\Sigma V^{\top} = \Sigma V^{\top}$. So the \textbf{embeddings are $\Sigma V^{\top}$} (one column per cell; transpose for one row per cell).
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Start: $\ell$ random directions in feature space}
+\begin{columns}[c]
+\column{0.4\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{Q0}{0}{0}{0.5}{2.6}{cQ!35}{$Q_0$}
+  \toplab{Q0}{$\ell$}\leftlab{Q0}{$3g$}
+\end{tikzpicture}
+\column{0.6\textwidth}
+$Q_0 \in \mathbb{R}^{3g \times \ell}$: each column is a random direction in the $3g$-dimensional feature space.
+
+\vspace{2mm}
+Nothing about $Z$ yet.
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pass 0, step 1: \ $\Omega = Z^{\top} Q_0$}
+\begin{columns}[c]
+\column{0.35\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{Zt}{0}{0}{1.3}{3.4}{cZ}{$Z^{\top}$}
+  \leftlab{Zt}{$n$}\toplab{Zt}{$3g$}
+  \mat{Q0}{1.1}{0.95}{0.45}{1.3}{cQ!35}{\tiny $Q_0$}
+  \toplab{Q0}{$\ell$}
+  \node at (1.75,0) {$=$};
+  \mat{Om}{2.25}{0}{0.45}{3.4}{cOm}{$\Omega$}
+  \toplab{Om}{$\ell$}
+\end{tikzpicture}
+\column{0.65\textwidth}
+\small
+\textbf{What the entries are.} Entry $(j, i)$ of $\Omega$ is $z_j^{\top} q_{0,i}$: cell $j$'s coordinate along random direction $i$. So column $i$ of $\Omega$ is one number per cell: a vector in cell space.
+
+\vspace{2mm}
+\textbf{Why it is not purely random.}
+\begin{enumerate}
+  \item Column $i$ of $\Omega$ is $Z^{\top} q_{0,i}$.
+  \item Substitute $Z^{\top} = V\Sigma U^{\top}$: \ $Z^{\top}q_{0,i} = V \Sigma\,(U^{\top} q_{0,i})$.
+  \item $U^{\top}q_{0,i}$ lists the coordinates $c_k = u_k^{\top}q_{0,i}$ of the random vector along each $u_k$. These are random, all of similar size.
+  \item So \ $Z^{\top}q_{0,i} = \sum_k v_k\,\sigma_k\,c_k$.
+  \item Cell-space direction $v_k$ gets weight $\sigma_k \times$ (random). Directions with large $\sigma_k$ get more weight: the vector already leans towards them.
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pass 0, step 2: \ $Y = Z\,\Omega$, then $Q^{(1)} = \operatorname{orth}(Y)$}
+\centering
+\begin{tikzpicture}
+  \mat{Z}{0}{0}{3.4}{1.3}{cZ}{$Z$}
+  \leftlab{Z}{$3g$}\toplab{Z}{$n$}
+  \mat{Om}{2.0}{-0.4}{0.45}{2.1}{cOm}{\tiny $\Omega$}
+  \node at (2.6,0) {$=$};
+  \mat{Y}{3.05}{0}{0.45}{1.3}{cY}{\tiny $Y$}
+  \toplab{Y}{$\ell$}
+  \draw[flow] (3.4,0) -- (4.2,0) node[midway, above, dim] {orth};
+  \mat{Q1}{4.55}{0}{0.45}{1.3}{cQ!60}{\tiny $Q^{(1)}$}
+\end{tikzpicture}
+
+\vspace{3mm}
+\raggedright
+\begin{itemize}
+  \item Column $i$ of $Y$ is $\sum_j \Omega_{ji}\, z_j$: \textbf{the cells combined, weighted by the random vectors in cell space}.
+  \item So the $\ell$ columns of $Y$ are \textbf{not-so-random vectors in feature space}: built from cells, they lean towards the directions the cells actually spread along.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{What $\operatorname{orth}(Y)$ does: a thin QR factorisation}
+\begin{enumerate}
+  \item $\operatorname{orth}$ works on the \textbf{columns} of $Y$, one at a time (Gram--Schmidt):
+  \begin{itemize}
+    \item column 1: divide by its length;
+    \item column 2: subtract its part along the new column 1, then divide by its length;
+    \item column 3: subtract its parts along new columns 1 and 2, then divide by its length; and so on.
+  \end{itemize}
+  \item The result $Q^{(1)}$ has $\ell$ orthonormal columns: each has length 1 and is perpendicular to the others.
+  \item Every step only forms combinations of $Y$'s columns, so $Q^{(1)}$'s columns are combinations of $Y$'s columns. Writing those combinations as a matrix: $Y = Q^{(1)} R$, with $R$ an $\ell\times\ell$ upper-triangular matrix.
+  \item $R$ is invertible when $Y$'s columns are linearly independent, so $Q^{(1)} = Y R^{-1}$, and $Q^{(1)}$ spans exactly the same space as $Y$ (proof in Link 1).
+  \item In code: \texttt{qr.Q(qr(Y))}.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Why ``not-so-random'': what $Y$ is made of}
+Put the true SVD in: $Z = U\Sigma V^{\top}$. Then
+\[
+Y = Z Z^{\top} Q_0 = U\,\Sigma^2\,(U^{\top} Q_0)
+\qquad\Longrightarrow\qquad
+y_i = \sum_k u_k \;\sigma_k^{2}\;(u_k^{\top} q_{0,i})
+\]
+\begin{itemize}
+  \item In $Q_0$ itself, the coordinates $u_k^{\top}q_{0,i}$ are random numbers of similar size for every $k$, because a random vector has no preferred direction (left bars).
+  \item In $Y$, coordinate $k$ is that random number \textbf{times $\sigma_k^2$} (right bars), so directions with large $\sigma_k$ dominate.
+\end{itemize}
+
+\centering
+\begin{tikzpicture}[yscale=0.55]
+  \foreach \lab/\pw/\xo in {{$Q_0$: weights $1$}/0/0, {$Y$: weights $\sigma_k^2$}/2/7} {
+    \foreach \s [count=\i] in {10,7,5,3.5,2.2,1.8,1.6,1.5,1.4,1.3,1.25,1.2} {
+      \pgfmathsetmacro{\h}{\pw==0 ? 1.0 : 2.3*(\s/10)^\pw}
+      \pgfmathsetmacro{\xx}{\xo + 0.42*\i}
+      \fill[cQ!65] (\xx,0) rectangle ++(0.3,\h);
+    }
+    \draw[black!50] (\xo+0.3,0) -- (\xo+5.4,0);
+    \node[font=\small] at (\xo+2.85,-0.4) {\lab};
+  }
+  \node[dim] at (2.85,2.6) {(size of each $u_k$'s share, $k = 1, 2, \dots$)};
+\end{tikzpicture}
+
+\raggedright\small
+The dominant directions already prevail after one pass. The iterations sharpen this.
+\end{frame}
+
+\begin{frame}{Begin again: one iteration}
+\centering
+\begin{tikzpicture}
+  \mat{Qi}{0}{0}{0.45}{1.3}{cQ!60}{\tiny $Q^{(i)}$}
+  \draw[flow] (0.35,0) -- (1.0,0) node[midway, above, dim] {$Z^{\top}\cdot$};
+  \mat{Om}{1.35}{0}{0.45}{2.4}{cOm}{\tiny $\Omega^{(i)}$}
+  \botlab{Om}{$n \times \ell$}
+  \draw[flow] (1.7,0) -- (2.35,0) node[midway, above, dim] {$Z\cdot$};
+  \mat{Y}{2.7}{0}{0.45}{1.3}{cY}{\tiny $Y^{(i)}$}
+  \draw[flow] (3.05,0) -- (3.7,0) node[midway, above, dim] {orth};
+  \mat{Qn}{4.1}{0}{0.45}{1.3}{cQ!60}{\tiny $Q^{(i+1)}$}
+  \botlab{Qn}{$3g \times \ell$}
+\end{tikzpicture}
+
+\raggedright\small
+\[
+\Omega^{(i)} = Z^{\top} Q^{(i)}, \qquad Y^{(i)} = Z\,\Omega^{(i)}, \qquad Q^{(i+1)} = \operatorname{orth}\bigl(Y^{(i)}\bigr)
+\]
+Pass 0 takes $Q_0$ to $Q^{(1)}$. Repeat $q$ times: \ $Q^{(1)} \to Q^{(2)} \to \cdots \to Q^{(q+1)} =: Q$.
+
+\vspace{3mm}
+Next three slides: what $\operatorname{span}(Q)$ is, how the weights sharpen, and why orth is needed at all.
+\end{frame}
+
+\begin{frame}{Link 1: orthonormalising does not change the span}
+Each orth is a thin QR, $Y = QR$ with $R$ an invertible $\ell \times \ell$ matrix, so $\operatorname{orth}(Y) = Y R^{-1}$:
+\[
+\begin{aligned}
+Q^{(1)} &= ZZ^{\top} Q_0\, R_1^{-1}\\
+Q^{(2)} &= ZZ^{\top} Q^{(1)} R_2^{-1} = (ZZ^{\top})^2 Q_0\, R_1^{-1}R_2^{-1}\\
+&\ \,\vdots\\
+Q = Q^{(q+1)} &= (ZZ^{\top})^{q+1} Q_0\, \underbrace{R_1^{-1}R_2^{-1}\cdots R_{q+1}^{-1}}_{C\ (\ell \times \ell,\ \text{invertible})}
+\end{aligned}
+\]
+\textbf{Right-multiplying by an invertible $C$ keeps the column span}:
+\begin{itemize}
+  \item columns of $MC$ are combinations of columns of $M$, so $\operatorname{span}(MC) \subseteq \operatorname{span}(M)$;
+  \item $M = (MC)\,C^{-1}$, so the reverse holds too.
+\end{itemize}
+\[
+\Rightarrow\quad \operatorname{span}(Q) = \operatorname{span}\bigl((ZZ^{\top})^{q+1} Q_0\bigr)
+\]
+Same space as ``multiply by $ZZ^{\top}$, $q{+}1$ times, never normalise''. Orth only changes the basis.
+\end{frame}
+
+\begin{frame}{Link 2: powers telescope, and the weights sharpen}
+\small
+$ZZ^{\top} = U\Sigma V^{\top} V \Sigma U^{\top} = U\Sigma^2U^{\top}$, and $U^{\top}U = I$ cancels in the middle:
+\ $(U\Sigma^2U^{\top})(U\Sigma^2U^{\top}) = U\Sigma^4U^{\top}$, so
+\[
+(ZZ^{\top})^{m} Q_0 = U\,\Sigma^{2m}\,(U^{\top}Q_0):
+\qquad \text{each column} = \textstyle\sum_k u_k\; \sigma_k^{2m}\; c_k \quad (c_k \text{ random})
+\]
+\centering
+\begin{tikzpicture}[yscale=0.75]
+  \foreach \m/\xo in {1/0, 2/4.6, 4/9.2} {
+    \foreach \s [count=\i] in {10,7,5,3.5,2.2,1.8,1.6,1.5,1.45,1.4,1.35,1.3} {
+      \pgfmathsetmacro{\h}{2.0*(\s/10)^(2*\m)}
+      \pgfmathsetmacro{\xx}{\xo + 0.32*\i}
+      \fill[cQ!65] (\xx,0) rectangle ++(0.22,\h);
+    }
+    \draw[black!50] (\xo+0.25,0) -- (\xo+4.15,0);
+    \node[font=\small] at (\xo+2.2,-0.4) {$m=\m$: $(\sigma_k/\sigma_1)^{\the\numexpr 2*\m\relax}$};
+  }
+\end{tikzpicture}
+
+\raggedright\small
+\begin{itemize}
+  \item \textbf{More peaked every pass}: any ratio $\sigma_k/\sigma_1 < 1$ shrinks geometrically.
+  \item \textbf{One column on its own} would end up pointing along $u_1$ alone. But we care about the \textbf{span of all $\ell$ columns}, which is not decided by any single column. Link 3 shows that span approaches $\operatorname{span}(u_1,\dots,u_\ell)$.
+  \item \textbf{Speed is set by ratios}: $0.7^{8} = 0.06$ (well separated), but neighbours in a flat tail at $0.97$ give $0.97^{8} = 0.78$: still nearly tied.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Why orthonormalise at all: floating point}
+Two directions, $\sigma_1 = 10$, $\sigma_2 = 1$; two start columns $(1,1)$ and $(1,-1)$ in $u$-coordinates. Multiply by $ZZ^{\top}$ \emph{without} orth:
+
+\vspace{2mm}
+\centering
+\begin{tabular}{ccc}
+\toprule
+multiplications & column 1 & column 2 \\
+\midrule
+1 & $(100,\ 1)$ & $(100,\ -1)$ \\
+4 & $(10^{8},\ 1)$ & $(10^{8},\ -1)$ \\
+9 & $(10^{18},\ 1)$ & $(10^{18},\ -1)$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{2mm}
+\raggedright
+\begin{itemize}
+  \item After 4: both columns are almost exactly $u_1$; $u_2$ survives only in the 8th significant digit of their difference.
+  \item After 9: a double holds $\sim$16 digits, so the ``1'' rounds away. Both columns are identical and \textbf{$u_2$ is gone for good}. A QR at the end cannot recover it.
+  \item \textbf{With orth each pass:} $u_1$ is subtracted out of column 2 and it is rescaled, so column 2 carries $u_2$ at full precision. Same span, healthy basis. It also prevents overflow from $\sigma^{2m}$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Final pass: $B = Q^{\top} Z$}
+\centering
+\begin{tikzpicture}
+  \mat{Qt}{0}{0.45}{1.4}{0.45}{cQ!60}{\tiny $Q^{\top}$}
+  \leftlab{Qt}{$\ell$}\botlab{Qt}{$3g$}
+  \mat{Z}{3.0}{0}{4.2}{1.4}{cZ}{$Z$}
+  \toplab{Z}{$n$}
+  \node at (5.45,0) {$=$};
+  \mat{B}{8.0}{0.45}{4.2}{0.45}{cB}{$B$}
+  \toplab{B}{$\ell \times n$}
+\end{tikzpicture}
+
+\vspace{4mm}
+\raggedright
+\begin{itemize}
+  \item Column $j$ of $B$ is $Q^{\top} z_j$: cell $j$'s coordinates in the basis $Q$. \textbf{$\ell$ numbers per cell.}
+  \item The rows of $B$ have mean 0, like the rows of $Z$:
+  \begin{enumerate}
+    \item $Z\mathbf 1$ is the vector of row sums of $Z$ ($\mathbf 1$ = all-ones vector in cell space). Rows have mean 0, so $Z\mathbf 1 = 0$.
+    \item $B\mathbf 1 = Q^{\top}(Z\mathbf 1) = Q^{\top}0 = 0$. So $B$'s row sums, and row means, are 0 too.
+  \end{enumerate}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{$G = BB^{\top}$, and its eigendecomposition}
+\begin{columns}[c]
+\column{0.4\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{B}{0}{0.6}{3.2}{0.4}{cB}{\tiny $B$}
+  \mat{Bt}{2.0}{0}{0.4}{2.4}{cB}{\tiny $B^{\top}$}
+  \node at (2.5,0) {$=$};
+  \mat{G}{3.0}{0}{0.5}{0.5}{cB!60}{\tiny $G$}
+  \botlab{G}{$\ell \times \ell$}
+\end{tikzpicture}
+
+\vspace{3mm}
+\[
+G = \tilde U\,\Sigma^2\,\tilde U^{\top}
+\]
+\column{0.6\textwidth}
+\small
+\begin{enumerate}
+  \item Row $a$ of $B$ holds coordinate $a$ (along $q_a$) for every cell.
+  \item $G_{ab} = \sum_j B_{aj} B_{bj}$: summed over cells, coordinate $a$ times coordinate $b$.
+  \item Rows of $B$ have mean 0 (previous slide), so $G/(n-1)$ is exactly the \textbf{sample covariance of the cells' $\ell$ coordinates}: how the $\ell$ directions co-vary across cells.
+  \item $G$ is symmetric $\ell \times \ell$, so it has a full set of orthonormal eigenvectors $\tilde U$ and eigenvalues, which we name $\Sigma^2$ (they are $\ge 0$ because $G = BB^{\top}$).
+  \item What $\tilde U$ means (proved on the ``top $p$'' slide): column $\tilde u_1$ gives the direction $Q\tilde u_1$ inside $\operatorname{span}(Q)$ along which the cells vary most, and so on.
+  \item Naming: eigenvalues of $G$ are $\Sigma^2$; the singular values are their square roots $\Sigma$.
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Embeddings and loadings}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Embeddings}
+\begin{center}
+\begin{tikzpicture}
+  \mat{Bt}{0}{0}{0.45}{2.6}{cB}{\tiny $B^{\top}$}
+  \leftlab{Bt}{$n$}
+  \mat{U}{0.6}{0.9}{0.45}{0.45}{cU}{\tiny $\tilde U$}
+  \node at (1.15,0) {$=$};
+  \mat{E}{1.7}{0}{0.45}{2.6}{cU!60}{}
+  \toplab{E}{$\ell$}
+\end{tikzpicture}
+\end{center}
+\small $B^{\top}\tilde U$, keep the first $p$ columns: each cell is a $p$-dimensional vector.
+\column{0.5\textwidth}
+\textbf{Loadings}
+\begin{center}
+\begin{tikzpicture}
+  \mat{Q}{0}{0}{0.45}{2.6}{cQ!60}{\tiny $Q$}
+  \leftlab{Q}{$3g$}
+  \mat{U}{0.6}{0.9}{0.45}{0.45}{cU}{\tiny $\tilde U$}
+  \node at (1.15,0) {$=$};
+  \mat{L}{1.7}{0}{0.45}{2.6}{cU!60}{}
+  \toplab{L}{$\ell$}
+\end{tikzpicture}
+\end{center}
+\small $Q\tilde U$, keep the first $p$: which features make up each direction ($3g \times p$).
+\end{columns}
+
+\vspace{3mm}
+\textbf{Question:} is this capturing the top $p$ directions of variation in the $3g$ feature space? \ $\to$ next section.
+\end{frame}
+
+% =====================================================================
+\section{In what sense this is an SVD}
+
+\begin{frame}{What we want, and working backward}
+\centering
+\begin{tikzpicture}
+  \mat{Z}{0}{0}{3.0}{1.2}{cZ}{$Z$}
+  \node at (1.85,0) {$=$};
+  \mat{U}{2.35}{0}{0.45}{1.2}{cU}{\tiny $U$}
+  \toplab{U}{loadings}
+  \mat{S}{2.95}{0.38}{0.45}{0.45}{white}{\tiny $\Sigma$}
+  \mat{V}{5.05}{0.38}{3.4}{0.45}{cU!60}{\tiny $V^{\top}$}
+  \toplab{V}{$\Sigma V^{\top}$: embeddings}
+\end{tikzpicture}
+
+\vspace{3mm}
+\raggedright
+Match the pieces we computed:
+\[
+\underbrace{Q\tilde U}_{\text{loadings}} \quad
+\underbrace{\Sigma}_{\text{not } \Sigma^2} \quad
+\underbrace{\Sigma^{-1}\tilde U^{\top} B}_{\text{plays } V^{\top}}
+\qquad\text{so}\qquad
+\text{embeddings } \Sigma V^{\top} \;\leftrightarrow\; \tilde U^{\top} B = \tilde U^{\top} Q^{\top} Z
+\]
+\begin{itemize}
+  \item Careful: $G = \tilde U \Sigma^2 \tilde U^{\top}$, so $\tilde U \Sigma \tilde U^{\top} \ne G$. The middle factor of the SVD is $\Sigma$.
+  \item $\tilde U^{\top}B$ ($\ell \times n$) is the transpose of $B^{\top}\tilde U$: same embeddings, one row per cell.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Multiply it out: everything collapses to $QQ^{\top}Z$}
+\[
+(Q\tilde U)\,(\tilde U^{\top} Q^{\top} Z) \;=\; Q\,(\tilde U \tilde U^{\top})\,Q^{\top} Z \;=\; Q Q^{\top} Z
+\]
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Why $\tilde U\tilde U^{\top} = I$:} $\tilde U$ is \textbf{square} ($\ell \times \ell$).
+\[
+\tilde U^{\top}\tilde U = I \;\Rightarrow\; \tilde U^{\top} = \tilde U^{-1} \;\Rightarrow\; \tilde U \tilde U^{\top} = \tilde U \tilde U^{-1} = I
+\]
+Or: $\tilde U\tilde U^{\top} = \sum_i \tilde u_i \tilde u_i^{\top}$, projections onto a complete basis, which add up to $I$.
+\column{0.5\textwidth}
+\textbf{Not true for $Q$} ($3g \times \ell$, tall):
+\begin{itemize}
+  \item $Q^{\top}Q = I_\ell$: the columns are orthonormal.
+  \item $QQ^{\top} \ne I_{3g}$: it is the projection onto $\operatorname{span}(Q)$.
+\end{itemize}
+\textbf{That is the only approximation} in the whole method.
+\end{columns}
+\end{frame}
+
+\begin{frame}{What $QQ^{\top}Z$ means}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\small
+Take one cell $z_j$.
+\begin{enumerate}
+  \item $Q^{\top}z_j = (q_1^{\top}z_j, \dots, q_\ell^{\top}z_j)$: the \textbf{weight of $z_j$ along each $q_i$}.
+  \item $Q\,(Q^{\top} z_j) = \sum_{i} q_i\,(q_i^{\top} z_j)$: rebuild the cell from the columns of $Q$ using those weights. Call it $\hat z_j$.
+  \item The leftover $z_j - \hat z_j$ is perpendicular to every $q_i$: \ $Q^{\top}(z_j - \hat z_j) = Q^{\top}z_j - (Q^{\top}Q)Q^{\top}z_j = 0$, \ since $Q^{\top}Q = I$.
+  \item Any other combination $Qa$ is no closer. By Pythagoras (the two pieces are perpendicular, by step 3):
+  \[
+  \|z_j - Qa\|^2 = \|z_j - \hat z_j\|^2 + \|Q(Q^{\top}z_j - a)\|^2 \;\ge\; \|z_j - \hat z_j\|^2
+  \]
+  \item So $\hat z_j = QQ^{\top}z_j$ is the \textbf{best approximation of cell $j$} using the columns of $Q$: the orthogonal projection.
+\end{enumerate}
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \fill[cQ!20] (0,0) -- (3,0) -- (3.8,1.2) -- (0.8,1.2) -- cycle;
+  \node[dim] at (3.3,0.2) {$\operatorname{span}(Q)$};
+  \coordinate (O) at (1.2,0.45);
+  \coordinate (z) at (2.4,2.5);
+  \coordinate (p) at (2.4,0.75);
+  \draw[flow, black] (O) -- (z) node[above] {$z_j$};
+  \draw[flow, cQ!90!black, line width=1pt] (O) -- (p) node[below right=-1pt, font=\small] {$\hat z_j = QQ^{\top}z_j$};
+  \draw[dashed, cRed] (z) -- (p);
+  \node[font=\scriptsize, text=cRed, right] at (2.4,1.6) {$z_j - \hat z_j$, $\perp$ span};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The pieces really are an SVD (of $QQ^{\top}Z$)}
+\small
+Assume every $\sigma$ in $\Sigma$ is nonzero, so $\Sigma^{-1}$ exists. Define $\tilde V^{\top} := \Sigma^{-1}\tilde U^{\top}B$ ($\ell \times n$). An SVD needs three things:
+\begin{enumerate}
+  \item \textbf{Left factor $Q\tilde U$ has orthonormal columns.} \ $(Q\tilde U)^{\top}(Q\tilde U) = \tilde U^{\top}(Q^{\top}Q)\tilde U = \tilde U^{\top}\tilde U = I$, using $Q^{\top}Q = I$ and then $\tilde U^{\top}\tilde U = I$.
+  \item \textbf{Right factor $\tilde V$ has orthonormal columns.}
+  \begin{itemize}
+    \item $\tilde V^{\top}\tilde V = \Sigma^{-1}\tilde U^{\top}\,(BB^{\top})\,\tilde U\Sigma^{-1}$.
+    \item $BB^{\top} = G = \tilde U \Sigma^2 \tilde U^{\top}$, so $\tilde U^{\top}BB^{\top}\tilde U = (\tilde U^{\top}\tilde U)\Sigma^2(\tilde U^{\top}\tilde U) = \Sigma^2$.
+    \item So $\tilde V^{\top}\tilde V = \Sigma^{-1}\Sigma^{2}\Sigma^{-1} = I$.
+  \end{itemize}
+  \item \textbf{Middle factor $\Sigma$ is diagonal and $\ge 0$.} True by construction.
+\end{enumerate}
+And the product is the projected matrix: $(Q\tilde U)\,\Sigma\,\tilde V^{\top} = Q\tilde U\,\Sigma\,\Sigma^{-1}\tilde U^{\top}B = Q(\tilde U\tilde U^{\top})B = QB = QQ^{\top}Z$.
+\[
+\boxed{\;QQ^{\top}Z = (Q\tilde U)\;\Sigma\;\tilde V^{\top}\;}
+\]
+So randomized SVD returns the \textbf{exact} SVD of $QQ^{\top}Z$, i.e.\ of every cell projected onto $\operatorname{span}(Q)$.
+\end{frame}
+
+\begin{frame}{So: the sense in which it is an SVD}
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & exact SVD $Z = U\Sigma V^{\top}$ & randomized SVD $Z \approx QQ^{\top}Z$ \\
+\midrule
+loadings & $U$ & $Q\tilde U$ \\
+singular values & $\Sigma$ & $\Sigma$ of $B$ (square roots of eig.\ of $G$) \\
+embeddings & $\Sigma V^{\top}$ & $\tilde U^{\top}B = \tilde U^{\top}Q^{\top}Z$ \\
+\bottomrule
+\end{tabular}
+
+\vspace{4mm}
+\raggedright
+\begin{itemize}
+  \item The goal becomes: \textbf{find $Q$ with $\|Z - QQ^{\top}Z\|$ small} (for the top directions).
+  \item Given such a $Q$, the rest is exact algebra on small matrices.
+  \item Two questions remain, each on its own slide next: (1) are $Q\tilde U$'s columns the top-variance directions? (2) why do the iterations give a good $Q$?
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Question 1: is $Q\tilde U$ the top $p$ directions of variation?}
+\small
+\textbf{Step A: $Q\tilde U$ gives the best directions \emph{inside} $\operatorname{span}(Q)$.}
+\begin{enumerate}
+  \item Any unit direction inside $\operatorname{span}(Q)$ can be written $w = Qa$ with $a \in \mathbb R^{\ell}$, $\|a\| = 1$ (because $\|Qa\| = \|a\|$ when $Q^{\top}Q = I$).
+  \item The cells' coordinates along $w$ are $w^{\top}z_j = a^{\top}Q^{\top}z_j = a^{\top}b_j$, where $b_j$ is column $j$ of $B$.
+  \item The variance (times $n-1$) along $w$ is $\sum_j (a^{\top}b_j)^2 = a^{\top}BB^{\top}a = a^{\top}Ga$.
+  \item Over unit vectors $a$, $a^{\top}Ga$ is largest at the top eigenvector $\tilde u_1$ (value $\Sigma_1^2$). Among $a \perp \tilde u_1$ it is largest at $\tilde u_2$, and so on. (Standard fact for symmetric matrices.)
+  \item So $Q\tilde u_1, Q\tilde u_2, \dots$ are the directions of largest variance among all directions \textbf{inside $\operatorname{span}(Q)$}, in order.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Question 1 (continued): when is it the true answer?}
+\textbf{Step B: when this equals the true answer.}
+\begin{enumerate}
+  \item The true top-variance directions in all of feature space are $u_1, u_2, \dots$ (PCA slide).
+  \item If $u_1, \dots, u_p$ all lie inside $\operatorname{span}(Q)$, then the best directions in all of space are available inside $\operatorname{span}(Q)$, so the search in Step A finds them: $Q\tilde u_k = \pm u_k$ for $k \le p$ (when the $\sigma$'s are distinct).
+  \item If $\operatorname{span}(Q)$ only nearly contains them, $Q\tilde u_k$ is only nearly $u_k$. Question 2 is about how near.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Question 2, Link 3: why $\operatorname{span}(Q)$ approaches $\operatorname{span}(u_1, \dots, u_\ell)$}
+\small
+From Links 1 and 2: \ $\operatorname{span}(Q) = \operatorname{span}(Y)$ with $Y = U\Sigma^{2m}(U^{\top}Q_0)$, \ $m = q+1$.
+\begin{enumerate}
+  \item \textbf{Split $U$ into head and tail.} Head $U_H = [u_1 \cdots u_\ell]$; tail $U_T = [u_{\ell+1}, u_{\ell+2}, \dots]$. Likewise $\Sigma_H, \Sigma_T$, and $C_H = U_H^{\top}Q_0$ ($\ell \times \ell$), $C_T = U_T^{\top}Q_0$. Then
+  \[
+  Y = U_H\,\Sigma_H^{2m}\,C_H \;+\; U_T\,\Sigma_T^{2m}\,C_T .
+  \]
+  \item \textbf{$C_H$ is invertible.} It is an $\ell \times \ell$ matrix of random coordinates; a random square matrix is invertible with probability 1.
+  \item \textbf{Recombine the columns.} Right-multiplying by an invertible matrix keeps the span (Link 1). Use $M = (\Sigma_H^{2m}C_H)^{-1}$, which exists if $\sigma_\ell > 0$:
+  \[
+  YM = U_H \;+\; \underbrace{U_T\,\Sigma_T^{2m}\,C_T\,C_H^{-1}\,\Sigma_H^{-2m}}_{E}.
+  \]
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Link 3 (continued): the leftover $E$ shrinks}
+\small
+\begin{enumerate}
+  \setcounter{enumi}{3}
+  \item \textbf{$E$ is small.} In column $j$ of $E$ ($j \le \ell$), tail direction $k$ ($k > \ell$) appears with size about $(\sigma_k/\sigma_j)^{2m}$ times a random factor. Every such ratio is at most $\sigma_{\ell+1}/\sigma_j < 1$, so it shrinks geometrically as $m$ grows.
+  \item \textbf{Conclusion.} $\operatorname{span}(Q) = \operatorname{span}(YM) = \operatorname{span}(U_H + E)$: the span of the true top-$\ell$ loadings, disturbed by an $E$ that vanishes as the iterations proceed.
+\end{enumerate}
+The peaked bars (Link 2) describe one column. The span is about all columns jointly: step 3 combines nearly parallel columns to cancel the $u_1$ parts, exactly as $(10^8,1) - (10^8,-1) = (0,2)$ recovers $u_2$.
+\end{frame}
+
+\begin{frame}{Special case: if $Z$ has rank $r \le \ell$, the result is exact}
+\small
+Assume $Z$ has rank $r \le \ell$: only $\sigma_1, \dots, \sigma_r$ are nonzero, so $Z = \sum_{k \le r} \sigma_k u_k v_k^{\top}$.
+\begin{enumerate}
+  \item \textbf{Every cell lies in $\operatorname{span}(u_1,\dots,u_r)$.} Because column $j$ of $Z$ is $\sum_{k\le r} u_k\,\sigma_k\,(v_k)_j$, a combination of $u_1,\dots,u_r$ only.
+  \item \textbf{Every column of $Y$ lies there too.} Each column is $\sum_k u_k\,\sigma_k^{2m}\,c_k$, and $\sigma_k = 0$ for $k > r$, so only $u_1, \dots, u_r$ appear.
+  \item \textbf{Those columns fill the whole subspace.} $Y$ has $\ell \ge r$ columns, each a random combination of $u_1, \dots, u_r$. Random combinations are linearly independent with probability 1, so $r$ of them span all of $\operatorname{span}(u_1,\dots,u_r)$. Hence $\operatorname{span}(Q) \supseteq \operatorname{span}(u_1,\dots,u_r)$.
+  \item \textbf{Projecting changes no cell.} Each $z_j$ is already inside $\operatorname{span}(Q)$ (steps 1 and 3), and projecting a vector onto a space it already lies in returns the vector. So $QQ^{\top}z_j = z_j$ for every $j$: \ $QQ^{\top}Z = Z$.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Special case (continued)}
+\small
+\begin{enumerate}
+  \setcounter{enumi}{4}
+  \item \textbf{The SVD is exact.} The method returns the exact SVD of $QQ^{\top}Z$ (earlier slide), and $QQ^{\top}Z = Z$.
+  \item \textbf{No iterations are needed} ($q = 0$ works): there are no tail directions ($\sigma_k = 0$ for $k > r$), so there is nothing to suppress.
+\end{enumerate}
+Real data has a tail of small but nonzero $\sigma_k$. Those directions leak into $Y$; that leakage, $E$ on the previous slide, is the whole error.
+\end{frame}
+
+\begin{frame}{The two levers: iterations $q$ and oversampling $\ell$}
+\small
+From Link 3: the error in direction $j$ is controlled by $\left(\sigma_{\ell+1}/\sigma_j\right)^{2(q+1)}$. This number is below 1, and smaller is better.
+\begin{enumerate}
+  \item \textbf{More iterations $q$.} The exponent $2(q+1)$ grows by 2 per iteration. A number below 1 raised to a higher power gets smaller. Example: ratio $0.5$ gives $0.5^{4} = 0.06$ at $q=1$, $0.5^{8} = 0.004$ at $q = 3$.
+  \item \textbf{More oversampling $\ell$.} The competing tail starts at $\sigma_{\ell+1}$. Singular values are sorted in decreasing order, so a larger $\ell$ makes $\sigma_{\ell+1}$ smaller, and so the ratio $\sigma_{\ell+1}/\sigma_j$ smaller for every $j \le p$.
+  \item \textbf{When neither helps much.} If the spectrum is flat around $p$ (many $\sigma$'s almost equal), then $\sigma_{\ell+1}/\sigma_p$ stays close to 1 unless $\ell$ is much larger than $p$, and a number close to 1 needs a very high power to become small. This is the ``noise bulk'' problem.
+  \item \textbf{Costs.} Each iteration is one more multiplication by $ZZ^{\top}$. Each extra unit of $\ell$ adds one column to every multiplication.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{The approximate singular values never exceed the true ones}
+\small
+Claim: $\Sigma_j \le \sigma_j$ for every $j$, where $\Sigma_j$ is the $j$-th singular value of $B = Q^{\top}Z$.
+\begin{enumerate}
+  \item For any vector $x$ in feature space, $\|Q^{\top}x\| = \|QQ^{\top}x\|$ (because $Q^{\top}Q = I$), and $QQ^{\top}x$ is the projection of $x$, which is never longer than $x$. So $\|Q^{\top}x\| \le \|x\|$.
+  \item Apply it to $x = Zv$ for any unit vector $v$ in cell space: \ $\|Bv\| = \|Q^{\top}Zv\| \le \|Zv\|$.
+  \item The largest singular value is the largest stretch: $\Sigma_1 = \max_{\|v\|=1}\|Bv\| \le \max_{\|v\|=1}\|Zv\| = \sigma_1$.
+  \item The same holds for every $j$, by the max--min description of singular values: $\sigma_j(M) = \max$ over $j$-dimensional subspaces $S$ of $\min_{v \in S, \|v\|=1} \|Mv\|$. Since $\|Bv\| \le \|Zv\|$ for every single $v$, every such max--min is at least as small for $B$.
+\end{enumerate}
+\textbf{Consequence:} ``variance captured'' $= \sum_{j\le p}\Sigma_j^2 \,/\, \text{total variance}$ can only \textbf{underestimate} the true value. It approaches the true value as $\operatorname{span}(Q)$ approaches the top directions. That is why its gain per pass is a safe signal for when to stop.
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{enumerate}
+  \item \textbf{Iterate} in feature space: $Q^{(i+1)} = \operatorname{orth}\bigl(Z Z^{\top} Q^{(i)}\bigr)$, $q{+}1$ times from random $Q_0$.
+  \item \textbf{Project:} $B = Q^{\top}Z$, $\ell$ numbers per cell.
+  \item \textbf{Small eigenproblem:} $G = BB^{\top} = \tilde U\Sigma^2\tilde U^{\top}$.
+  \item \textbf{Read off:} loadings $Q\tilde U$, embeddings $\tilde U^{\top}B$ (rows: $B^{\top}\tilde U$), keep the top $p$.
+  \item \textbf{Meaning:} this is the exact SVD of $QQ^{\top}Z$. The only error is $Z - QQ^{\top}Z$, and the iterations shrink it fastest for the top directions.
+\end{enumerate}
+
+\vspace{2mm}
+\small Chunking only changes \emph{how} $ZZ^{\top}Q$ and $Q^{\top}Z$ are computed (one block of cells at a time), not what they are. See the main deck.
+\end{frame}
+
+\end{document}

@@ -1,0 +1,952 @@
+\documentclass[9pt,aspectratio=169]{beamer}
+\usetheme[progressbar=frametitle,numbering=fraction]{metropolis}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta,decorations.pathreplacing}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{etoolbox}
+% Tighter lists so full step-by-step explanations fit
+\AtBeginEnvironment{itemize}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+\AtBeginEnvironment{enumerate}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+
+\title{The AGF without storing the BANKSY matrix}
+\subtitle{Chunk recomputation + randomized SVD}
+\date{November 2026}
+\author{Vipul Singhal}
+
+% ---------------------------------------------------------------- colours
+\definecolor{cOwn}{HTML}{8FBBD9}
+\definecolor{cHzero}{HTML}{A8D5A2}
+\definecolor{cHone}{HTML}{F4B183}
+\definecolor{cZ}{HTML}{D9D9D9}
+\definecolor{cChunk}{HTML}{E15759}
+\definecolor{cQ}{HTML}{9C7FC9}
+\definecolor{cSmall}{HTML}{F2CF5B}
+\definecolor{cX}{HTML}{EDEDED}
+\definecolor{cHead}{HTML}{23373B}
+
+% ---------------------------------------------------------------- blocks
+\tikzset{
+  blk/.style={draw=black!65, line width=0.5pt, inner sep=0pt, outer sep=0pt,
+              font=\small},
+  dim/.style={font=\scriptsize, text=black!60},
+  flow/.style={-{Stealth[length=2mm]}, line width=0.7pt, black!60},
+}
+% \mat{name}{x}{y}{width cm}{height cm}{fill}{text}
+\newcommand{\mat}[7]{%
+  \node[blk, minimum width=#4cm, minimum height=#5cm, fill=#6] (#1) at (#2,#3) {#7};}
+\newcommand{\toplab}[2]{\node[dim, above=1pt] at (#1.north) {#2};}
+\newcommand{\leftlab}[2]{\node[dim, left=1pt] at (#1.west) {#2};}
+\newcommand{\botlab}[2]{\node[dim, below=1pt] at (#1.south) {#2};}
+
+% One-line takeaway at the top of a slide; the rest of the slide is detail.
+\newcommand{\headline}[1]{%
+  {\color{cHead}\textbf{#1}}\par\vspace{0.5mm}\hrule\vspace{1.5mm}}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{On reading these slides}
+\headline{Each slide opens with a one-line statement. What follows the line is the argument for it.}
+\begin{itemize}
+  \item The opening lines, read in order, give the whole argument.
+  \item The numbered steps below each line establish it, one step at a time.
+  \item Terms are defined on the next two slides, and again at first use where that seems helpful.
+  \item A companion deck, \texttt{rsvd\_worked\_through.pdf}, proves in detail why randomized SVD is an SVD. This deck takes that result as known and is concerned with computing it without storing the matrix.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Terms (1 of 2)}
+\small
+\begin{itemize}
+  \item \textbf{$X$}: the expression matrix, $g$ genes $\times$ $n$ cells. Column $j$ is cell $j$.
+  \item \textbf{Neighbours}: for each cell, its $k$ nearest cells in space (\textbf{kNN}, $k$ nearest neighbours), each with a weight. The weights for one cell sum to 1.
+  \item \textbf{BANKSY matrix $Z$}: for each cell, three blocks of $g$ numbers stacked: \textbf{own} (its expression), \textbf{H0} (weighted average of its neighbours' expression), \textbf{H1} (the AGF feature). So $Z$ is $3g \times n$.
+  \item \textbf{AGF} (azimuthal Gabor filter): for each gene, the size of a neighbour sum in which each neighbour is weighted by its direction around the cell. It detects expression that changes across the neighbourhood (a gradient).
+  \item \textbf{M}: the highest AGF harmonic used. \textbf{M = 0}: no AGF (own + H0 only). \textbf{M = 1}: with the AGF (own + H0 + H1).
+  \item \textbf{$\lambda$}: the BANKSY weight on neighbourhood features, between 0 and 1.
+  \item \textbf{PCA / PCs}: principal component analysis. The PCs are the directions in feature space along which cells vary most.
+  \item \textbf{Loadings}: the PCs as feature-space directions ($3g \times p$). \textbf{Embeddings}: each cell's coordinates along them ($n \times p$); clustering and UMAP use these.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Terms (2 of 2)}
+\small
+\begin{itemize}
+  \item \textbf{SVD}: singular value decomposition, $Z = U\Sigma V^{\top}$. For a matrix whose rows have mean 0, PCA = SVD: loadings $= U$, embeddings $= \Sigma V^{\top}$ (proved in the companion deck).
+  \item \textbf{Lazy path}: the present M = 0 method in Banksy (\texttt{R/lazy.R}, by J.~Lee). It computes the PCA without ever building $Z$.
+  \item \textbf{irlba}: the iterative SVD solver the lazy path uses. It needs only products of $Z$ (and $Z^{\top}$) with one vector at a time.
+  \item \textbf{Chunk}: a set of $b$ cells (say $b = 10{,}000$). \textbf{Pass}: one sweep through all chunks.
+  \item \textbf{flop}: one multiplication or one addition of two numbers.
+  \item \textbf{nnz}: number of nonzero entries of a sparse matrix. \textbf{Density}: nnz divided by the total number of entries.
+  \item \textbf{Randomized SVD (rsvd)}: an SVD method that multiplies $Z$ by a block of $\ell$ vectors at once, a few times. Explained step by step in this deck.
+  \item \textbf{Gram method}: compute the exact feature covariance $ZZ^{\top}$ chunk by chunk, then its eigenvectors. Exact, but more arithmetic.
+\end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{The problem}
+
+\begin{frame}{The objects and their sizes}
+\headline{$X$ is sparse and fits in memory; the BANKSY matrix $Z$ built from it does not.}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+Running example:
+\begin{itemize}
+  \item $n = 10^7$ cells, $g = 5{,}000$ genes.
+  \item $k$ = 15 neighbours for H0, 30 for H1.
+  \item $p = 50$ PCs wanted.
+\end{itemize}
+Size of $X$ in memory:
+\begin{enumerate}
+  \item A sparse matrix stores, per nonzero, an 8-byte value and a 4-byte row index: 12 bytes.
+  \item At 10\% density: $10^7 \times 5{,}000 \times 0.1 = 5\times10^9$ nonzeros $\times$ 12 bytes $\approx$ \textbf{60 GB}.
+  \item The Xenium 5K benchmark of the lazy path is sparser (3.8\% density, $2\times10^9$ nonzeros): $\approx$ \textbf{24 GB}.
+\end{enumerate}
+\column{0.5\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{X}{0}{0}{5.5}{1.6}{cX}{}
+  \toplab{X}{$n = 10^7$ cells}
+  \leftlab{X}{$g$}
+  \foreach \i in {1,...,140} {
+    \pgfmathsetmacro{\px}{-2.65+5.3*rnd}
+    \pgfmathsetmacro{\py}{-0.72+1.44*rnd}
+    \fill[black!55] (\px,\py) circle (0.025);
+  }
+  \node[dim, below=2pt] at (X.south) {mostly zeros: only the nonzeros are stored};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The BANKSY matrix with the AGF, $Z$}
+\headline{$Z$ is $3g \times n$ and dense: 1.2 TB in the running example, too large to store.}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\small
+Column $j$ (cell $j$) of $Z$, before scaling:
+\begin{itemize}
+  \item \textcolor{cOwn!70!black}{\textbf{own}}: $x_j$, the cell's expression.
+  \item \textcolor{cHzero!60!black}{\textbf{H0}}: $\sum_{i} w_{ij}\,x_i$ over neighbours $i$ of cell $j$, weights $w_{ij}$ summing to 1.
+  \item \textcolor{cHone!80!black}{\textbf{H1}}: per gene, $\bigl|\sum_i c_{ij}\,x_i\bigr|$. Here $c_{ij}$ is a complex number: the weight $w_{ij}$ times $e^{i\phi_{ij}}$, where $\phi_{ij}$ is the angle from cell $j$ to neighbour $i$, minus a centring term.
+\end{itemize}
+Then every row is z-scored (minus row mean, divided by row SD), and the three blocks are multiplied by $\sqrt{1-\lambda}$, $\sqrt{2\lambda/3}$, $\sqrt{\lambda/3}$.
+
+\smallskip
+\textbf{Why dense:} subtracting the row mean turns zeros into nonzeros, and H0, H1 mix many cells.
+\column{0.5\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{o}{0}{1.2}{6.0}{1.2}{cOwn}{own}
+  \mat{h0}{0}{0}{6.0}{1.2}{cHzero}{H0}
+  \mat{h1}{0}{-1.2}{6.0}{1.2}{cHone}{H1}
+  \leftlab{o}{$g$}\leftlab{h0}{$g$}\leftlab{h1}{$g$}
+  \toplab{o}{$n = 10^7$}
+  \draw[black, line width=1.2pt] (1.0,-1.8) rectangle (1.12,1.8);
+  \node[dim, right=0pt] at (1.12,2.05) {one cell};
+\end{tikzpicture}
+
+\vspace{2mm}
+\small Size: $3 \times 5{,}000 = 15{,}000$ rows $\times$ $10^7$ columns $\times$ 8 bytes $= 1.2\times10^{12}$ bytes $\approx$ \textbf{1.2 TB}.
+\end{columns}
+\end{frame}
+
+\begin{frame}{What we want: the top $p$ PCs of $Z$}
+\headline{We want the top $p = 50$ terms of the SVD of $Z$: loadings ($3g \times p$) and embeddings ($n \times p$).}
+\centering
+\begin{tikzpicture}
+  \mat{Z}{0}{0}{5}{2.0}{cZ}{$Z$}
+  \toplab{Z}{$n$}\leftlab{Z}{$3g$}
+  \node at (2.9,0) {$\approx$};
+  \mat{U}{3.6}{0}{0.5}{2.0}{cQ!60}{$U_p$}
+  \toplab{U}{$p$}
+  \mat{S}{4.35}{0.75}{0.5}{0.5}{cSmall}{$\Sigma_p$}
+  \mat{V}{7.5}{0.75}{5}{0.5}{cQ!30}{$V_p^{\top}$}
+  \toplab{V}{$n$}
+\end{tikzpicture}
+
+\vspace{3mm}
+\raggedright\small
+\begin{itemize}
+  \item $U_p$, $\Sigma_p$, $V_p$: the first $p$ columns of $U$, the top-left $p\times p$ block of $\Sigma$, the first $p$ columns of $V$.
+  \item \textbf{Loadings} $= U_p$ ($3g \times p$): which features make up each direction.
+  \item \textbf{Embeddings} $= V_p\Sigma_p$ ($n \times p$): one row of $p$ numbers per cell.
+  \item Why PCA = SVD here: rows of $Z$ have mean 0 after z-scoring, so the feature covariance is $ZZ^{\top}/(n-1) = U\Sigma^2U^{\top}/(n-1)$, whose eigenvectors are the columns of $U$ (companion deck, ``Why PCA of the cells is the SVD of $Z$'').
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Why the lazy method works for M = 0}
+\headline{Without the AGF, a product $Zv$ can be computed from $X$ and $W$ directly, so $Z$ is never built.}
+\small
+\begin{enumerate}
+  \item Put the neighbour weights in a sparse $n \times n$ matrix $W$ (entry $(i,j) = w_{ij}$). Then the H0 block is $XW$: column $j$ of $XW$ is $\sum_i x_i w_{ij}$.
+  \item irlba never needs $Z$ itself, only products $Zv$ (and $Z^{\top}u$) for one vector $v$ at a time.
+  \item Matrix multiplication is associative: $(XW)\,v = X\,(Wv)$.
+  \item The right-hand side is two sparse products: $Wv$ ($n$-vector, cost $\propto nk$), then $X(Wv)$ (cost $\propto$ nnz of $X$). Nothing of size $g \times n$ is ever formed.
+  \item The z-scoring and $\lambda$ weights are diagonal scalings and a mean subtraction, which can also be applied to the result vector (supplement S1).
+  \item irlba needs a few hundred such products. Each costs a few sparse passes over $X$, so the whole costs little.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Why the lazy method fails for the AGF (M = 1)}
+\headline{The AGF takes an absolute value, which breaks associativity: $|XC|\,v$ cannot be computed without forming $|XC|$.}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{enumerate}
+  \item The H1 block is $|XC|$: $C$ is the complex weight matrix, and $|\cdot|$ is taken entry by entry.
+  \item The method needed $(XW)v = X(Wv)$, which holds because $XW$ is linear in $X$.
+  \item $|XC|$ is not linear: $|a+b| \ne |a| + |b|$ in general (example on the right).
+  \item So no rearrangement turns $|XC|\,v$ into products with $X$ alone: every entry of $|XC|$ must be computed first.
+  \item A series approximation does not rescue it: $|z| = \sqrt{a^2+b^2}$ has a sharp point at $z = 0$, so it has no Taylor series there, and near-zero sums are common (cancellations, as in the example).
+\end{enumerate}
+\column{0.5\textwidth}
+\textbf{Tiny example.} One gene with value 1 in two neighbours on opposite sides of the cell, equal weights $\tfrac12$:
+\begin{center}
+\begin{tikzpicture}
+  \fill[black] (0,0) circle (2pt) node[below=2pt, dim] {cell};
+  \fill[cChunk] (-1.2,0) circle (2pt) node[above, dim] {$\tfrac12 e^{i\pi} = -\tfrac12$};
+  \fill[cChunk] (1.2,0) circle (2pt) node[above, dim] {$\tfrac12 e^{i0} = \tfrac12$};
+  \draw[flow] (-1.1,0) -- (-0.1,0);
+  \draw[flow] (1.1,0) -- (0.1,0);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Each neighbour alone gives $|\pm\tfrac12| = \tfrac12$.
+  \item Together: $|\tfrac12 - \tfrac12| = 0$, not $\tfrac12 + \tfrac12 = 1$.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Chunks and passes}
+
+\begin{frame}{Any chunk of cells can be built at small cost}
+\headline{The columns of $Z$ for a chunk of cells need only $X$ at those cells and their neighbours: 1.2 GB per 10,000 cells.}
+\centering
+\begin{tikzpicture}[scale=0.8, every node/.style={transform shape}]
+  \mat{X}{0}{1.6}{9}{0.7}{cX}{}
+  \leftlab{X}{$X$}
+  \fill[cChunk!25] (-0.45,1.25) rectangle (1.25,1.95);
+  \fill[cChunk!60] (-0.1,1.25) rectangle (0.9,1.95);
+  \draw[black!65] (X.south west) rectangle (X.north east);
+  \node[dim, above=1pt] at (0.4,1.95) {chunk + its neighbours};
+  \mat{Z}{0}{-0.4}{9}{1.8}{cZ}{}
+  \leftlab{Z}{$Z$}
+  \foreach \x in {-3.5,-2.5,...,4.0} \draw[black!35] (\x,-1.3) -- (\x,0.5);
+  \fill[cChunk!70] (-0.1,-1.3) rectangle (0.9,0.5);
+  \draw[black!65] (Z.south west) rectangle (Z.north east);
+  \draw[flow] (0.4,1.2) -- (0.4,0.55);
+  \node[dim, right=6pt] at (4.5,-0.4) {chunk $C$: $3g \times b$};
+\end{tikzpicture}
+
+\vspace{1mm}
+\raggedright\small
+\begin{enumerate}
+  \item Column $j$ of $Z$ needs: $x_j$ (own), $x_i$ for $j$'s neighbours $i$ (H0, H1), and each row's mean and SD (computed once, Step 0).
+  \item So a chunk $J$ of $b$ cells needs the columns of $X$ for $J$ and their neighbours, nothing else.
+  \item Cells are ordered along a space-filling curve (a path that visits nearby cells consecutively), so most neighbours of a chunk are inside it.
+  \item The chunk is $3g \times b = 15{,}000 \times 10{,}000$ numbers $\times$ 8 bytes $\approx$ 1.2 GB. Build it, use it, discard it.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{A pass: one sweep through all the chunks}
+\headline{A pass rebuilds all of $Z$, one chunk at a time, while holding only one chunk in memory.}
+\centering
+\begin{tikzpicture}
+  \foreach \t/\x in {1/0, 2/1.6, 3/3.2} {
+    \mat{c\t}{\x}{0}{1.2}{2.0}{cChunk!65}{$C_\t$}
+    \toplab{c\t}{build}
+    \botlab{c\t}{use, discard}
+  }
+  \node at (4.6,0) {$\cdots$};
+  \mat{cT}{6.0}{0}{1.2}{2.0}{cChunk!65}{$C_T$}
+  \draw[flow] (-0.8,-1.55) -- (6.8,-1.55);
+  \node[dim, below=1pt] at (3,-1.55) {time};
+\end{tikzpicture}
+
+\vspace{2mm}
+\raggedright
+\begin{enumerate}
+  \item $T$ = number of chunks $= n/b$ (1,000 chunks for $10^7$ cells, $b = 10^4$).
+  \item Cost of a pass: rebuilding every chunk once, plus whatever we compute with each chunk.
+  \item Memory: one chunk at a time (one per parallel worker).
+  \item \textbf{The question:} can the PCA be computed with only a \emph{few} passes? Yes: randomized SVD needs 4--7.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{The identity that makes passes work}
+\headline{$ZZ^{\top}Q$ is a sum of one term per chunk, so it can be accumulated during one pass.}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\footnotesize
+Let $Q$ be any $3g \times \ell$ matrix.
+\begin{enumerate}
+  \item Group the columns of $Z$ by chunk: $Z = [\,C_1 \mid C_2 \mid \cdots \mid C_T\,]$.
+  \item Transposing stacks the transposed blocks: $Z^{\top} = \begin{bmatrix} C_1^{\top} \\ \vdots \\ C_T^{\top} \end{bmatrix}$, so $Z^{\top}Q = \begin{bmatrix} C_1^{\top}Q \\ \vdots \\ C_T^{\top}Q \end{bmatrix}$.
+  \item A row of blocks times a column of blocks is the sum of the block products:
+  \[
+  Z\,(Z^{\top}Q) = \sum_{t=1}^{T} C_t\,(C_t^{\top}Q).
+  \]
+  \item Term $t$ needs only chunk $t$. So: build $C_t$, add $C_t(C_t^{\top}Q)$ to a running total, discard $C_t$.
+  \item Similarly $Q^{\top}Z = [\,Q^{\top}C_1 \mid \cdots \mid Q^{\top}C_T\,]$: chunk $t$ gives its own columns.
+\end{enumerate}
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.65, every node/.style={transform shape}]
+  \foreach \t/\x in {1/0,2/3.2} {
+    \mat{C\t}{\x}{0}{0.9}{2.2}{cChunk!65}{$C_\t$}
+    \mat{Ct\t}{\x+1.05}{0}{1.1}{0.9}{cChunk!35}{$C_\t^{\!\top}$}
+    \mat{Q\t}{\x+1.9}{0}{0.45}{1.1}{cQ!60}{$Q$}
+  }
+  \node at (2.6,0) {$+$};
+  \node at (6.0,0) {$+\ \cdots$};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Randomized SVD, step by step}
+
+\begin{frame}{The idea}
+\headline{Find $\ell = 60$ feature-space directions $Q$ that contain the top 50; then the SVD of the small matrix $Q^{\top}Z$ gives the PCA.}
+\begin{columns}[c]
+\column{0.62\textwidth}
+\small
+\begin{enumerate}
+  \item $Q$: a $3g \times \ell$ matrix with orthonormal columns (each of length 1, mutually perpendicular).
+  \item If the span of $Q$'s columns contains the top $p$ loadings $u_1, \dots, u_p$, then projecting every cell onto that span, $QQ^{\top}Z$, loses nothing in those directions.
+  \item The SVD of $QQ^{\top}Z$ is computed exactly from the small matrix $B = Q^{\top}Z$ ($\ell \times n$) and the tiny $\ell \times \ell$ matrix $BB^{\top}$ (Step 3; proof in the companion deck).
+  \item $\ell = p + 10$: the extra 10 directions are \textbf{oversampling}, a margin so that directions 49 and 50 are not missed (why it helps: companion deck, ``The two levers'').
+  \item The work is finding a good $Q$: Steps 1 and 2.
+\end{enumerate}
+\column{0.38\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{Q}{0}{0}{0.6}{2.4}{cQ!60}{$Q$}
+  \toplab{Q}{$\ell$}\leftlab{Q}{$3g$}
+  \node[right=6pt, align=left, font=\small] at (Q.east)
+    {$15{,}000 \times 60$ numbers\\ $\times$ 8 bytes $\approx$ 7 MB};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Step 0: statistics pass}
+\headline{One pass computes each row's mean and SD, which z-scoring needs before any scaled chunk can be built.}
+\begin{columns}[c]
+\column{0.6\textwidth}
+\small
+\begin{enumerate}
+  \item z-scoring row $r$ of $Z$ needs the mean and SD of row $r$ over all $n$ cells. Those are unknown until every cell has been seen.
+  \item So pass 1 builds every chunk \emph{unscaled} (raw own, H0, H1 values).
+  \item For each chunk it computes, per row, the count, mean and sum of squared deviations, and merges them into running totals (Chan's formula: an exact way to combine per-chunk statistics that avoids the rounding errors of summing squares directly).
+  \item After the pass: mean $\mu_r$ and SD $s_r$ for all $3g$ rows. Rows that are constant get scale 0, matching the standard path (which sets them to 0).
+  \item From then on every chunk is built z-scored and $\lambda$-weighted.
+\end{enumerate}
+\column{0.4\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{C}{0}{0}{1.2}{2.4}{cChunk!65}{$C_t$}
+  \botlab{C}{unscaled}
+  \draw[flow] (0.7,0) -- (1.5,0);
+  \mat{s}{1.85}{0}{0.25}{2.4}{cSmall}{}
+  \mat{s2}{2.2}{0}{0.25}{2.4}{cSmall}{}
+  \botlab{s}{$\mu$}\botlab{s2}{$s$}
+  \node[dim, above=2pt] at (2.03,1.2) {running totals};
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Step 1: random start}
+\headline{Multiply $Z$ by $\ell$ random cell-space vectors; the result already leans towards the dominant directions.}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\small
+\begin{enumerate}
+  \item Pick $\Omega$, an $n \times \ell$ matrix of random numbers: $\ell$ random vectors in cell space (one number per cell each). Each chunk's slice $\Omega_t$ is generated from a seed, so $\Omega$ is never stored.
+  \item Compute $Y = Z\Omega = \sum_t C_t\,\Omega_t$ ($3g \times \ell$), chunk by chunk (same block reasoning as the identity slide).
+  \item Column $i$ of $Y$ is $\sum_j \Omega_{ji}\,z_j$: all cells added up with random weights.
+  \item Why it leans towards the dominant directions: with $Z = U\Sigma V^{\top}$, $Y = U\Sigma\,(V^{\top}\Omega)$. $V^{\top}\Omega$ is again random, so column $i$ is $\sum_k u_k\,\sigma_k\,(\text{random})$: direction $u_k$ weighted by $\sigma_k$.
+  \item Orthonormalise the columns (thin QR, inexpensive because $Y$ is only $3g \times 60$). That is the first $Q$.
+\end{enumerate}
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{C}{0}{0}{1.2}{2.4}{cChunk!65}{$C_t$}
+  \mat{O}{1.15}{0.3}{0.45}{1.2}{black!25}{$\Omega_t$}
+  \toplab{O}{$\ell$}\botlab{C}{$b$}
+  \node at (1.75,0) {$=$};
+  \mat{Y}{2.3}{0}{0.45}{2.4}{cQ!35}{}
+  \draw[flow] (2.7,0) -- (3.3,0) node[midway, above, dim] {add};
+  \mat{Ys}{3.7}{0}{0.45}{2.4}{cQ!60}{$Y$}
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Step 1, as implemented: folded into the statistics pass}
+\headline{The code starts from random feature-space directions instead, which lets the start ride along in pass 1 and saves a pass.}
+\small
+Write $Z = D\,(R - \mu\mathbf 1^{\top})$: $R$ = unscaled matrix, $\mu$ = row means, $\mathbf 1$ = all-ones vector, $D$ = diagonal of ($\lambda$ weight / SD) per row.
+\begin{enumerate}
+  \item Feature-space start: pick random $P$ ($3g \times \ell$) and use $Y = ZZ^{\top}Q_0$ with $Q_0 = D^{-1}P$. ($Q_0$ is as random as $P$.)
+  \item $ZZ^{\top}Q_0 = D\,(R-\mu\mathbf 1^{\top})(R-\mu\mathbf 1^{\top})^{\top}\,P$.
+  \item Expand the middle: $(R-\mu\mathbf 1^{\top})(R-\mu\mathbf 1^{\top})^{\top} = RR^{\top} - (R\mathbf 1)\mu^{\top} - \mu(R\mathbf 1)^{\top} + n\,\mu\mu^{\top}$.
+  \item $R\mathbf 1$ is the vector of row sums, which equals $n\mu$. Substituting, the middle is $RR^{\top} - n\,\mu\mu^{\top}$.
+  \item So $Y = D\,(RR^{\top}P - n\,\mu\,(\mu^{\top}P))$.
+  \item $RR^{\top}P = \sum_t R_t(R_t^{\top}P)$ needs only unscaled chunks, so it is accumulated during the statistics pass. $\mu$ and $D$ are applied at the end of that pass.
+  \item Not possible with per-sample scaling ($\mu$ and $D$ differ by sample), where the start costs its own pass.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Step 2: power iterations, one pass each}
+\headline{Each pass replaces $Q$ by $\operatorname{orth}(ZZ^{\top}Q)$, which makes $Q$ line up better with the top directions.}
+\centering
+\begin{tikzpicture}[scale=0.92, every node/.style={transform shape}]
+  \node[font=\small] at (-1.2,0.3) {1. build};
+  \mat{C}{0}{0}{1.2}{2.2}{cChunk!65}{$C$}
+  \leftlab{C}{$3g$}\botlab{C}{$b$}
+  \node[font=\small] at (2.1,1.4) {2. $C^{\top}Q$};
+  \mat{Ct}{2.1}{0.3}{1.9}{0.9}{cChunk!35}{$C^{\top}$}
+  \mat{Q}{3.4}{0.3}{0.4}{1.9}{cQ!60}{$Q$}
+  \node at (3.95,0.3) {$=$};
+  \mat{B}{4.35}{0.3}{0.4}{0.9}{cSmall}{}
+  \botlab{B}{$b \times \ell$}
+  \node[font=\small] at (6.6,1.4) {3. $C\,(C^{\top}Q)$};
+  \mat{C2}{6.2}{0}{0.9}{2.2}{cChunk!65}{$C$}
+  \mat{B2}{7.0}{0.3}{0.4}{0.9}{cSmall}{}
+  \node at (7.5,0) {$=$};
+  \mat{P}{7.95}{0}{0.4}{2.2}{cQ!35}{}
+  \draw[flow] (8.3,0) -- (8.9,0) node[midway, above, font=\scriptsize] {add};
+  \mat{Y}{9.3}{0}{0.4}{2.2}{cQ!60}{$Y$}
+  \node[font=\small] at (10.6,0) {4. discard $C$};
+\end{tikzpicture}
+
+\raggedright\small
+\begin{enumerate}
+  \item Per chunk: $C^{\top}Q$ is $b \times \ell$ (60 numbers per cell of the chunk). Then $C(C^{\top}Q)$ is $3g \times \ell$; add it to the running total $Y$.
+  \item After all chunks, $Y = ZZ^{\top}Q$ exactly (identity slide). Then $Q \leftarrow \operatorname{orth}(Y)$, the thin QR of $Y$'s columns.
+  \item Why it helps: $ZZ^{\top} = U\Sigma^2U^{\top}$ multiplies the component along $u_k$ by $\sigma_k^2$, so dominant directions grow faster than weak ones (next slide).
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Why power iterations help, and where they don't}
+\headline{Top PCs (``signal'') separate quickly; PCs whose singular values are nearly equal (``noise bulk'') never do.}
+\small
+After $q$ power iterations from the cell-space start, direction $u_k$ is weighted by $\sigma_k^{2q+1}$ (Step 1 gives $\sigma_k$; each iteration multiplies by $\sigma_k^2$). Bars: those weights, scaled so the largest noise value has the same height in both panels.
+
+\centering
+\begin{tikzpicture}[yscale=0.48]
+  \foreach \lab/\pw/\xo in {{$q=0$: weight $\sigma_k$}/1/0, {$q=2$: weight $\sigma_k^5$}/5/7} {
+    \foreach \s [count=\i] in {10,7,5,3.5,1.6,1.58,1.56,1.54,1.52,1.50,1.48,1.46} {
+      \pgfmathsetmacro{\hraw}{0.35*(\s/1.6)^\pw}
+      \pgfmathsetmacro{\h}{min(\hraw,2.3)}
+      \pgfmathsetmacro{\xx}{\xo + 0.42*\i}
+      \ifnum\i<5 \def\fc{cQ!70}\else\def\fc{black!30}\fi
+      \fill[\fc] (\xx,0) rectangle ++(0.3,\h);
+      \pgfmathparse{\hraw>2.3 ? 1 : 0}
+      \ifnum\pgfmathresult=1
+        \draw[-{Stealth[length=1.5mm]}, cQ!70!black] (\xx+0.15,2.3) -- ++(0,0.3);
+      \fi
+    }
+    \draw[black!50] (\xo+0.3,0) -- (\xo+5.4,0);
+    \node[font=\small] at (\xo+2.85,-0.45) {\lab};
+  }
+  \node[dim] at (1.3,2.5) {signal};
+  \node[dim] at (3.8,0.75) {noise bulk};
+  \node[dim] at (8.3,2.95) {signal: off the chart};
+  \node[dim] at (10.8,0.75) {still nearly flat};
+\end{tikzpicture}
+
+\raggedright
+\begin{enumerate}
+  \item \textbf{Signal} (here $\sigma = 10, 7, 5, 3.5$): ratios to the noise level ($\approx 1.6$) are 2--6; raised to the 5th power they become 50--9{,}500. These directions are found accurately.
+  \item \textbf{Noise bulk} ($\sigma \approx 1.46$--$1.6$): neighbouring ratios are about 0.99; $0.99^5 \approx 0.95$. Still nearly tied, so \emph{which} bulk directions end up in $Q$ stays arbitrary.
+  \item Consequence: bulk PCs capture about the right amount of variance, but point in different directions from the exact ones.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Step 3: final pass (Rayleigh--Ritz)}
+\headline{One more pass projects every cell onto $Q$; a $60 \times 60$ eigenproblem then gives loadings and embeddings.}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\small
+\begin{enumerate}
+  \item Per chunk: $B_t = Q^{\top}C_t$ ($\ell \times b$): each cell's 60 coordinates in the basis $Q$. Store it (60 numbers per cell).
+  \item Accumulate $G = \sum_t B_tB_t^{\top}$ ($\ell \times \ell$). This equals $BB^{\top}$ with $B = Q^{\top}Z$, by the block argument of the identity slide.
+  \item Eigendecompose $G = \tilde U\,\Sigma^2\,\tilde U^{\top}$ ($\tilde U$: $\ell \times \ell$ eigenvectors; $\Sigma^2$: eigenvalues).
+  \item \textbf{Embeddings}: rows $B_t^{\top}\tilde U$ for each chunk; keep the first $p$ columns.
+  \item \textbf{Loadings}: $Q\tilde U$; keep the first $p$ columns.
+  \item ``Rayleigh--Ritz'' is the name for this step: the best approximation to the SVD using only directions inside $\operatorname{span}(Q)$. The companion deck proves it is the exact SVD of $QQ^{\top}Z$.
+\end{enumerate}
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{Qt}{0}{0.9}{2.0}{0.4}{cQ!60}{$Q^{\top}$}
+  \mat{C}{1.75}{0}{1.1}{2.2}{cChunk!65}{$C_t$}
+  \node at (2.6,0.9) {$=$};
+  \mat{B}{3.6}{0.9}{1.1}{0.4}{cSmall}{$B_t$}
+  \toplab{B}{$\ell \times b$}
+  \mat{G}{3.6}{-0.6}{0.55}{0.55}{cSmall!60}{$G$}
+  \botlab{G}{$\ell \times \ell$}
+  \draw[flow] (B.south) -- (G.north);
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{How many passes, and when to stop}
+\headline{$q + 2$ passes in total ($q$ = number of power iterations), so 4--6 passes for $q = 2$--4.}
+\centering
+\begin{tabular}{lll}
+\toprule
+pass & what & output \\
+\midrule
+1 & statistics, plus the start (implementation version) & $\mu$, $s$, first $Y$ \\
+$2, \dots, q{+}1$ & power iterations & better $Q$ \\
+$q{+}2$ & final (Rayleigh--Ritz) & embeddings, loadings \\
+\bottomrule
+\end{tabular}
+
+\vspace{3mm}
+\raggedright\small
+\begin{itemize}
+  \item With per-sample scaling the start cannot ride along in pass 1, so it is $q + 3$.
+  \item \textbf{Stopping rule (optional)}, at no extra cost:
+  \begin{enumerate}
+    \item In a power pass we hold $Q$ (before) and $Y = ZZ^{\top}Q$ (after).
+    \item The eigenvalues of the small matrix $Q^{\top}Y$ are the variances captured along the best directions in $\operatorname{span}(Q)$.
+    \item ``Captured variance'' = sum of the top $p$ of them, divided by the total variance of $Z$ (known from Step 0).
+    \item ``Gain'' = its relative increase since the previous pass. Stop when the gain is below a tolerance, e.g. $10^{-2}$.
+  \end{enumerate}
+\end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Cost and memory}
+
+\begin{frame}{Cost per pass and for the whole job}
+\headline{About 6 minutes of arithmetic per pass, 20--40 minutes for the whole job, at $10^7$ cells $\times$ 5,000 genes on a fast multicore machine.}
+\small
+Running example: $3g = 15{,}000$ features, $n = 10^7$ cells, $\ell = 60$. Assumed speed: $10^{11}$ flops per second (a multicore server with an optimised BLAS, the library that does dense matrix arithmetic).
+\begin{enumerate}
+  \item Per chunk of $b$ cells: $C^{\top}Q$ costs $2 \cdot 3g \cdot b \cdot \ell$ flops (one multiply and one add per term), and so does $C(C^{\top}Q)$.
+  \item Over all chunks ($\sum b = n$): $4 \cdot 3g \cdot n \cdot \ell = 4 \times 15{,}000 \times 10^7 \times 60 = 3.6\times10^{13}$ flops per pass, about \textbf{6 minutes}.
+  \item Rebuilding chunks: each cell's H0 and H1 need its $k$ neighbours' nonzeros, $2 \cdot \text{nnz per cell} \cdot (15 + 2 \times 30)$ flops. At 500 nonzeros per cell (10\% density) that is $7.5\times10^4$ flops per cell, about 2\% of the $3.6\times10^6$ multiply flops per cell per pass.
+  \item Whole job: pass 1 (with the start) costs about one multiply pass; each power pass one; the final pass half a pass (only $Q^{\top}C$). Total $\approx (q + 1.5)$ passes: $1.3\times10^{14}$ flops for $q = 2$, $2\times10^{14}$ for $q = 4$, i.e. \textbf{20--35 minutes}.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Cost compared with the exact (Gram) method}
+\headline{The exact method costs 10--20 times the arithmetic of randomized SVD at 5,000 genes, but all of it is fast dense arithmetic.}
+\small
+\begin{enumerate}
+  \item The Gram method accumulates $G = \sum_t C_tC_t^{\top}$, the $3g \times 3g$ feature covariance (times $n-1$).
+  \item Each $C_tC_t^{\top}$ is symmetric, so only half of it is computed: $(3g)^2 \cdot b$ flops per chunk, $(3g)^2 \cdot n = 15{,}000^2 \times 10^7 = 2.25\times10^{15}$ flops in total.
+  \item Ratio to randomized SVD: $2.25\times10^{15} / (1.3$ to $2\times10^{14}) \approx$ \textbf{11--17}.
+  \item The ratio depends on $g$: Gram scales as $(3g)^2$, randomized SVD as $3g \cdot \ell$. At 2,000 genes the ratio drops to about 5--7.
+  \item Gram also needs a $3g \times 3g$ matrix per worker: $15{,}000^2 \times 8$ bytes $= 1.8$ GB.
+  \item (An earlier message said ``60 times''; that compared one Gram pass with one rsvd pass, not whole jobs.)
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Memory: what is held at any moment}
+\headline{Roughly 75 GB in the running example, against 1.2 TB for storing $Z$; most of it is $X$ itself.}
+\begin{columns}[c]
+\column{0.55\textwidth}
+\centering\small
+\begin{tabular}{lr}
+\toprule
+item & size \\
+\midrule
+sparse $X$ (10\% density) & 60 GB \\
+neighbour matrices & 9 GB \\
+output ($n \times \ell$ numbers) & 5 GB \\
+one chunk $C$ ($3g \times b$) & 1.2 GB \\
+$Q$ and running $Y$ ($3g \times \ell$) & 7 MB each \\
+\bottomrule
+\end{tabular}
+\column{0.45\textwidth}
+\small
+\begin{itemize}
+  \item Neighbour matrices: 12 bytes per entry $\times\ 10^7$ cells $\times$ $(15 + 2\times30)$ entries per cell.
+  \item Output: $10^7 \times 60 \times 8$ bytes. Needed anyway: it is the result.
+  \item With $w$ parallel workers, the chunk line is multiplied by $w$ (each holds its own chunk; actual use is a few chunk-sized buffers each).
+  \item $X$ can stay on disk (BPCells, an on-disk matrix format): a chunk only reads its own cells and neighbours. That removes the 60 GB line.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Why not irlba (what the M = 0 lazy path uses)?}
+\headline{irlba multiplies by one vector per step; with the AGF each step would be a full rebuild of $Z$, and it needs hundreds of steps.}
+\centering
+\begin{tikzpicture}[yscale=0.8]
+  \node[font=\small, anchor=west] at (-0.2,1.5) {irlba: one vector per step, each step depends on the previous one};
+  \foreach \i in {0,...,39} \fill[cChunk!55] (0.18*\i,0.6) rectangle ++(0.1,0.6);
+  \node[dim, anchor=west] at (7.3,0.9) {several hundred passes};
+  \node[font=\small, anchor=west] at (-0.2,-0.2) {randomized SVD: a block of $\ell = 60$ vectors per pass};
+  \foreach \i in {0,...,5} \fill[cQ!60] (1.2*\i,-1.3) rectangle ++(0.9,0.6);
+  \node[dim, anchor=west] at (7.3,-1.0) {4--6 passes};
+\end{tikzpicture}
+
+\raggedright\small
+\begin{enumerate}
+  \item irlba builds its answer from a sequence of products $Zv$, $Z^{\top}u$; each needs the previous result, so they cannot be batched. A typical run needs several hundred.
+  \item For M = 0 each product is inexpensive: two sparse products, $X(Wv)$, never building $Z$.
+  \item With the AGF there is no such shortcut, so each product would mean rebuilding all of $Z$: one full pass per product, several hundred passes.
+  \item Randomized SVD multiplies by 60 vectors at once, so each rebuild of a chunk serves 60 vectors (the rebuild cost is \textbf{amortised}), and only 4--6 passes are needed.
+\end{enumerate}
+\end{frame}
+
+% =====================================================================
+\section{Exact vs approximate}
+
+\begin{frame}{What is exact, and what is approximate}
+\headline{The features are exact; the randomized solver is approximate; the Gram method is exact.}
+\small
+\begin{enumerate}
+  \item \textbf{Features: exact.} Each chunk of $Z$, including H1, is computed exactly from $X$ (no approximation of the AGF). Tested: chunk-built $Z$ matches the standard \texttt{getBanksyMatrix} to $10^{-15}$.
+  \item \textbf{Randomized SVD: approximate.} It returns the exact SVD of $QQ^{\top}Z$ (every cell projected onto $\operatorname{span}(Q)$). The error is whatever $Z$ has outside $\operatorname{span}(Q)$, which the power iterations shrink. irlba is also iterative and stops at a tolerance, but it converges all 50 PCs (supplement S5 explains why).
+  \item \textbf{Gram method: exact.} $G = \sum_t C_tC_t^{\top}$ is the exact feature covariance; its top eigenvectors are exactly $u_1, \dots, u_p$; one more pass computes the embeddings $U_p^{\top}Z$. Cost: 3 passes, 10--20 times the arithmetic (previous section). Tested: matches the dense path to $10^{-7}$ (irlba's own tolerance).
+  \item Correction to an earlier claim: ``2--4 power iterations match a full SVD closely'' is true for the leading PCs only, not for PCs in the noise bulk.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{First real-data test: setup and metrics}
+\headline{DLPFC sample 151673, compared against the exact (Gram) answer with three metrics.}
+\small
+Data: 10x Visium human brain cortex (DLPFC), sample 151673: 3,639 spots, 2,000 most variable genes, $\lambda = 0.2$, $p = 20$ PCs, $k$ = 15 / 30.
+\begin{itemize}
+  \item \textbf{$\sin\theta$ top 5}: compares the span of the first 5 PCs with the exact span. 0 = identical; 1 = some direction completely missed. (Sine of the largest angle between the two 5-dimensional spaces.)
+  \item \textbf{kNN overlap}: for each cell, take its 20 nearest cells in the embedding, and the same in the exact embedding; overlap = shared neighbours / all neighbours named by either (Jaccard index); averaged over cells. 1 = identical neighbour graphs. Clustering uses this graph.
+  \item \textbf{ARI vs truth}: adjusted Rand index between Leiden clusters on the embedding and the manual cortical-layer annotation. 1 = perfect agreement, 0 = no better than random. Range shown = over two random starts.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{First real-data test: results}
+\headline{The top PCs are found accurately, but the neighbour graph differs, about as much as using 15 instead of 20 PCs.}
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+run & passes & $\sin\theta$ top 5 & kNN overlap & ARI vs truth \\
+\midrule
+exact (Gram) & 3 & 0 & 1 & 0.48 \\
+standard dense path (irlba) & -- & $10^{-7}$ & $\approx 1$ & 0.49 \\
+exact, but 15 PCs instead of 20 & -- & -- & 0.63 & -- \\
+rsvd $q=2$ & 4 & 0.04 & 0.42 & 0.36--0.51 \\
+rsvd $q=4$ & 6 & 0.003 & 0.50 & 0.45--0.48 \\
+rsvd $q=8$ & 10 & $2\times10^{-5}$ & 0.61 & 0.47 \\
+\bottomrule
+\end{tabular}
+
+\raggedright
+\begin{enumerate}
+  \item $\sin\theta$ top 5 drops fast with $q$: the leading PCs converge.
+  \item kNN overlap stays at 0.4--0.6: the noise-bulk PCs (most of the 20, on this data) point elsewhere, which changes each cell's nearest neighbours.
+  \item ARI vs truth stays within about $\pm0.05$ of exact; Leiden alone varies that much between random seeds on this data, so the difference is not clearly real.
+  \item Time: Gram 32 s, rsvd $q=8$ 19 s (laptop, slow reference BLAS). Since Gram is exact and less than 2 times slower here, \textbf{Gram may be the better default} up to 2--3k genes.
+\end{enumerate}
+\end{frame}
+
+% =====================================================================
+\section{Implementation and next steps}
+
+\begin{frame}{Implementation (branch \texttt{feat-agf-rsvd})}
+\headline{\texttt{runBanksyPCA(..., use\_agf = TRUE, lazy = TRUE)} now runs this; tested against the standard path.}
+\small
+\begin{itemize}
+  \item Call: \texttt{runBanksyPCA(se, use\_agf = TRUE, lazy = TRUE, agf\_control = list(...))}.
+  \item \texttt{method = "rsvd"} (settings: \texttt{n\_iter} = $q$, \texttt{oversample} = $\ell - p$, \texttt{tol} = stopping tolerance) or \texttt{"gram"} (exact).
+  \item Chunks follow a space-filling curve (Morton / Z-order: sort cells by interleaving the bits of their x and y coordinates), so nearby cells share a chunk.
+  \item $X$ can be in memory or on disk (BPCells): a chunk only reads its cells and their neighbours.
+  \item Parallel: chunks within a pass are independent, so $w$ workers each process a share and the partial sums are added. Results are identical for any $w$ or chunk size (tested).
+  \item \texttt{planBanksyAGF(n\_cells, n\_genes, ram\_gb, cores)} recommends a chunk size and worker count. Example: $10^7$ cells, 2,000 genes, 16 cores, 128 GB RAM $\to$ 16 workers, 10,000-cell chunks, estimated peak 90 GB. (Estimates; to be measured on EC2.)
+  \item Chunk builder: a C++ kernel for in-memory sparse $X$ (supplement S8).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Next steps (EC2; plan in \texttt{dev/agf-chunked/PLAN.md})}
+\headline{First check that the AGF is worth it, then pick defaults, then measure speed and memory at scale.}
+\begin{enumerate}
+  \item \textbf{Is the AGF worth it?} Compare M = 0 and M = 1 against ground-truth labels (DLPFC, STARmap PLUS). If M = 1 is not better by more than seed noise, these datasets cannot motivate the work.
+  \item \textbf{Defaults:} how many iterations and how much oversampling are needed; whether the tolerance rule stops at the right time; rsvd vs Gram.
+  \item \textbf{Performance model:} time per pass vs chunk size and cores; measured memory vs the planner's estimates.
+  \item \textbf{Scale:} Allen Brain Cell Atlas MERFISH, Xenium 5K, and tiled copies up to $1$--$2\times10^7$ cells.
+  \item \textbf{Optional upgrades:} block Krylov and the hybrid AGF (supplement S6, S7).
+  \item \textbf{M = 0:} a block solver on the lazy operator vs irlba (supplement S1--S5).
+\end{enumerate}
+\end{frame}
+
+% =====================================================================
+\appendix
+\section{Supplement: M = 0, solvers, and the chunk builder}
+
+\begin{frame}{S1. The lazy operator (M = 0)}
+\headline{For M = 0, $Zv$ is computed from sparse products with $X$ and $W$ plus inexpensive per-row corrections.}
+\small
+Notation: $a_0 = \sqrt{1-\lambda}$, $a_1 = \sqrt{\lambda}$ (the M = 0 block weights); $\mu_0$, $\mu_1$ = row means of $X$ and $XW$; $D_0$, $D_1$ = diagonal matrices of 1/(row SD); $\mathbf 1$ = all-ones vector.
+\[
+Z = \begin{bmatrix} a_0 D_0 (X - \mu_0 \mathbf 1^{\top}) \\ a_1 D_1 (XW - \mu_1 \mathbf 1^{\top}) \end{bmatrix}
+\]
+\begin{enumerate}
+  \item Multiply by $v$ and distribute: $(X - \mu_0\mathbf 1^{\top})v = Xv - \mu_0(\mathbf 1^{\top}v)$, where $\mathbf 1^{\top}v$ is the sum of the entries of $v$.
+  \item Same for the H0 block, using associativity: $(XW)v = X(Wv)$.
+  \item So
+  $Zv = \begin{bmatrix} a_0 D_0 \bigl(Xv - \mu_0\,(\mathbf 1^{\top}v)\bigr) \\ a_1 D_1 \bigl(X(Wv) - \mu_1\,(\mathbf 1^{\top}v)\bigr) \end{bmatrix}$: two sparse products ($Xv$ and $X(Wv)$, which can be done together as $X[v \mid Wv]$), then per-row scalings.
+  \item $Z^{\top}u$ works the same way with transposes.
+  \item Cost per product: $Wv$ costs $2nk$ flops; $X[v \mid Wv]$ costs $2 \times 2\,\mathrm{nnz}(X)$. So about $4\,\mathrm{nnz}(X)$ flops, and one read of $X$.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{S2. Two ways to put a block solver on M = 0}
+\headline{Rebuilding dense chunks would waste the sparsity of $X$; using the lazy operator with a block of vectors keeps it.}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\textbf{(a) Rebuild dense chunks} (the AGF way)
+\begin{enumerate}
+  \item Build $C_t$ ($2g \times b$ for M = 0) densely.
+  \item Per cell per pass: $C^{\top}Q$ and $C(C^{\top}Q)$, each $2 \cdot 2g \cdot \ell$ flops.
+  \item Total: $4 \cdot 2g \cdot \ell = 8g\ell$ flops per cell per pass.
+\end{enumerate}
+\column{0.5\textwidth}
+\small
+\textbf{(b) the lazy operator on a block} $V$ ($n \times \ell$)
+\begin{enumerate}
+  \item One pass = one $Z^{\top}$ product and one $Z$ product, each with $\ell$ vectors.
+  \item Each: about $4\,\mathrm{nnz}(X)\,\ell$ flops (S1, times $\ell$).
+  \item Per cell per pass: $8 \cdot \mathrm{nnz}_{\text{cell}} \cdot \ell$ flops, where $\mathrm{nnz}_{\text{cell}}$ = nonzeros per cell.
+\end{enumerate}
+\end{columns}
+
+\vspace{2mm}
+\[
+\frac{\text{(a) flops}}{\text{(b) flops}} \;=\; \frac{8g\ell}{8\,\mathrm{nnz}_{\text{cell}}\,\ell} \;=\; \frac{g}{\mathrm{nnz}_{\text{cell}}} \;=\; \frac{1}{\text{density}}
+\]
+\small Xenium 5K: 195 nonzeros per cell out of 5,101 genes, density 3.8\%, so (a) does about \textbf{26 times} the arithmetic of (b). For M = 0, use (b).
+\end{frame}
+
+\begin{frame}{S3. irlba vs a block method: how often $X$ is read}
+\headline{A block method reads $X$ about 12 times instead of several hundred, and does far more useful arithmetic per byte read.}
+\centering
+\begin{tikzpicture}
+  \node[font=\small, anchor=west] at (-0.2,1.45) {irlba: several hundred one-vector products, in sequence};
+  \foreach \i in {0,...,49} \fill[cChunk!55] (0.15*\i,0.7) rectangle ++(0.08,0.5);
+  \node[dim, anchor=west] at (7.6,0.95) {each reads all of $X$ (24 GB, Xenium $10^7$)};
+  \node[font=\small, anchor=west] at (-0.2,0.0) {block method, $q = 4$: about 12 block products};
+  \foreach \i in {0,...,11} \fill[cQ!60] (0.62*\i,-0.8) rectangle ++(0.5,0.5);
+  \node[dim, anchor=west] at (7.6,-0.55) {each reads $X$ once, for 60 vectors};
+\end{tikzpicture}
+
+\raggedright\small
+\begin{enumerate}
+  \item Each nonzero of $X$ occupies 12 bytes in memory (value + row index).
+  \item One-vector product: each nonzero is used in 1 multiply + 1 add = 2 flops. So 2 flops per 12 bytes read: the processor mostly waits for memory (``memory-bandwidth-bound'').
+  \item Block product with $\ell = 60$ vectors: each nonzero is used for all 60, so 120 flops per 12 bytes read. Now arithmetic, not memory, is the limit, and it spreads well over many cores.
+  \item Total arithmetic: block, $\approx 12 \times 4\,\mathrm{nnz}\times 60 = 2{,}880\,\mathrm{nnz}$ flops; irlba, $\approx 4\,\mathrm{nnz}$ per product $\times$ 300--800 products $=$ 1{,}200--3{,}200 nnz flops. So roughly the same, 0.9--2.4 times irlba's, but done far more efficiently.
+  \item If $X$ is on disk (BPCells), reading $X$ \emph{is} the cost: 12 reads instead of several hundred.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{S4. Predicted timings for M = 0 (not measured)}
+\headline{Prediction: a block solver on the lazy operator speeds up the PCA step 1.5--4 times in memory, 10 times or more with $X$ on disk.}
+\small Anchor: the lazy path's benchmark, $10^7$ cells $\times$ 5,101 genes (Xenium 5K), 8 threads: \textbf{13 min} for all of \texttt{RunBanksy} (kNN, scaling statistics and PCA).
+
+\vspace{1mm}
+\centering\footnotesize
+\begin{tabular}{lllll}
+\toprule
+solver on the lazy operator & PCA step speed & whole run & reads of $X$ & accuracy \\
+\midrule
+irlba (now) & baseline & 13 min & several hundred & all 50 PCs converged \\
+block rsvd, $q=4$ & 1.5--4$\times$ faster & $\sim$8--11 min & $\sim$12 & top PCs only \\
+block rsvd at irlba's accuracy & within 2$\times$ either way & -- & $\ge$20 & all converged \\
+block Krylov (S6), $q \approx 4$--8 & $\sim$2$\times$ faster & $\sim$9--11 min & 12--20 & all, or nearly \\
+any block method, $X$ on disk & $\ge 10\times$ faster & -- & -- & -- \\
+dense chunk rebuild (S2a) & 1.5--3$\times$ slower & -- & -- & depends on $q$ \\
+\bottomrule
+\end{tabular}
+
+\raggedright\small
+\vspace{1mm}
+Speed ratios are relative to irlba's PCA step on the same data. ``Whole run'' changes less because kNN and statistics are unchanged.
+\end{frame}
+
+\begin{frame}{S4 (continued): where the predictions come from}
+\headline{irlba is limited by memory traffic; the block method by arithmetic; comparing the two gives the ranges.}
+\small
+\begin{enumerate}
+  \item \textbf{irlba:} about 500 products $\times$ 24 GB read per product $\approx$ 12 TB of memory traffic. At 30--100 GB/s (typical achieved bandwidth on such a server), that is \textbf{2--7 minutes} of the 13.
+  \item \textbf{Block rsvd, $q = 4$:} 12 products $\times$ $4 \times 2\times10^9 \times 60$ flops $\approx 6\times10^{12}$ flops. At 25--60 billion flops/s (8 threads running a sparse-times-dense-block kernel) that is \textbf{1.6--4 minutes}.
+  \item Ratio of the two: about 1.5--4 times faster for the PCA step. The range is wide because both speeds depend on the machine and on how well the kernel is written.
+  \item \textbf{On disk:} reading 24 GB from a fast disk at 1--2 GB/s takes 12--24 s, so 500 reads take 2--3 hours, against 12 reads in 3--5 minutes.
+  \item \textbf{Dense rebuild (S2a):} 26 times the arithmetic of (b); dense arithmetic runs maybe 5--10 times faster per flop than sparse; net 1.5--3 times slower than irlba.
+  \item \textbf{Accuracy rows:} the next slide.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{S5. The catch: convergence in the noise bulk}
+\headline{Plain power iteration barely improves PCs whose singular values are nearly equal; Krylov methods (like irlba) do, about 10 times faster.}
+\small
+\textbf{Gap} of direction $j$: $\gamma_j = \sigma_j/\sigma_{\ell+1} - 1$ (how far $\sigma_j$ stands above the first singular value that $Q$ does not track). Standard error bounds after $q$ iterations:
+\[
+\text{power / rsvd:}\ (1+\gamma_j)^{-(2q+1)} \approx e^{-(2q+1)\gamma_j}
+\qquad
+\text{Krylov:}\ \frac{1}{\cosh\bigl((2q+1)\,\mathrm{acosh}(1+\gamma_j)\bigr)} \approx 2\,e^{-(2q+1)\sqrt{2\gamma_j}}
+\]
+\centering
+\begin{tikzpicture}[xscale=0.24, yscale=0.3]
+  \begin{scope}
+  \clip (0,-6.05) rectangle (30.5,0.4);
+  \draw[cQ!80!black, line width=1.1pt, dashed] plot[domain=0:30, samples=61]
+    (\x, {-(2*\x+1)*0.4055/2.3026});
+  \draw[cQ!80!black, line width=1.1pt] plot[domain=0:30, samples=61]
+    (\x, {-((2*\x+1)*0.9624 - 0.6931 + ln(1+exp(max(-2*(2*\x+1)*0.9624,-20))))/2.3026});
+  \draw[cChunk, line width=1.1pt, dashed] plot[domain=0:30, samples=61]
+    (\x, {-(2*\x+1)*0.0198/2.3026});
+  \draw[cChunk, line width=1.1pt] plot[domain=0:30, samples=61]
+    (\x, {-((2*\x+1)*0.1997 - 0.6931 + ln(1+exp(max(-2*(2*\x+1)*0.1997,-20))))/2.3026});
+  \end{scope}
+  \draw[black!60] (0,0) -- (0,-6) -- (30,-6);
+  \foreach \y/\l in {0/{$10^0$},-2/{$10^{-2}$},-4/{$10^{-4}$},-6/{$10^{-6}$}}
+    \node[dim, left] at (0,\y) {\l};
+  \foreach \x in {0,10,20,30} \node[dim, below] at (\x,-6) {\x};
+  \node[dim, below=10pt] at (15,-6) {iterations $q$};
+  \node[font=\scriptsize, anchor=west, text=cChunk] at (30.6,-0.45) {bulk ($\gamma=0.02$), power};
+  \node[font=\scriptsize, anchor=west, text=cChunk] at (30.6,-4.9) {bulk, Krylov};
+  \node[font=\scriptsize, anchor=west, text=cQ!80!black] at (13.0,-3.0) {signal ($\gamma=0.5$), power};
+  \node[font=\scriptsize, anchor=west, text=cQ!80!black] at (4.2,-5.4) {signal, Krylov};
+\end{tikzpicture}
+
+\raggedright\footnotesize
+Dashed: power iteration. Solid: Krylov. Purple: a well-separated direction ($\gamma = 0.5$). Red: a direction in a flat bulk ($\gamma = 0.02$).
+\end{frame}
+
+\begin{frame}{S5 (continued): the numbers, and what ``Krylov'' means}
+\headline{For a 2\% gap, power iteration needs $2q+1 \approx 230$ to reach a $10^{-2}$ error; Krylov needs about 23.}
+\small
+\begin{enumerate}
+  \item \textbf{Power iteration}, $\gamma = 0.02$: solve $(1.02)^{-(2q+1)} = 10^{-2}$. Take logs: $(2q+1)\ln 1.02 = \ln 100$, so $2q+1 = 4.6/0.0198 \approx 230$, i.e.\ $q \approx 115$.
+  \item \textbf{Krylov}, $\gamma = 0.02$: $\sqrt{2\gamma} = 0.2$. Solve $e^{-(2q+1)\times0.2} \approx 10^{-2}$: $2q+1 = 4.6/0.2 = 23$, i.e.\ $q \approx 11$.
+  \item \textbf{Why Krylov is faster:}
+  \begin{itemize}
+    \item Power iteration keeps only the latest block, $(ZZ^{\top})^q Q_0$: effectively the polynomial $x^q$ applied to $ZZ^{\top}$.
+    \item A Krylov method keeps \emph{all} blocks $Q_0, ZZ^{\top}Q_0, \dots, (ZZ^{\top})^qQ_0$, and picks the best combination of them: effectively the best polynomial of degree $q$.
+    \item The best polynomial (a Chebyshev polynomial) separates nearly equal values far better than $x^q$: that is the $\sqrt{\gamma}$ instead of $\gamma$ in the exponent.
+  \end{itemize}
+  \item irlba is a Krylov method (one vector at a time), which is why it converges all 50 PCs, while plain randomized SVD does not.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{S6. Block Krylov: keep the blocks already computed}
+\headline{Keeping every $Q_i$ from the power iterations turns randomized SVD into a block Krylov method, at the cost of a wider final pass.}
+\begin{columns}[c]
+\column{0.6\textwidth}
+\footnotesize
+\begin{enumerate}
+  \item Power iterations produce $Q_0, Q_1, \dots, Q_q$, with $\operatorname{span}(Q_i) = \operatorname{span}\bigl((ZZ^{\top})^i Q_0\bigr)$ (orthonormalising never changes a span; companion deck, Link 1).
+  \item Concatenate and orthonormalise: $K = \operatorname{orth}[\,Q_0 \mid \cdots \mid Q_q\,]$. Its span is the block Krylov space (all combinations of all blocks).
+  \item Do the final Rayleigh--Ritz pass with $K$ instead of $Q_q$.
+  \item \textbf{Passes:} same $q+2$.
+  \item \textbf{Size of $K$:} $3g \times (q{+}1)\ell = 15{,}000 \times 300$ for $q = 4$: 36 MB.
+  \item \textbf{Final pass cost:} $(q{+}1)$ times wider; it was half a pass, so it becomes about $(q{+}1)/2$ passes.
+  \item \textbf{Memory:} storing $K^{\top}C_t$ is $n \times 300$ numbers (24 GB at $10^7$ cells); or skip storing it and spend one extra pass.
+  \item \textbf{Care:} later blocks become nearly parallel, so orthonormalise with a method that drops near-duplicate directions.
+\end{enumerate}
+\column{0.4\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.85, every node/.style={transform shape}]
+  \foreach \i in {0,...,3} {
+    \mat{q\i}{0.55*\i}{0}{0.45}{2.6}{cQ!\the\numexpr 30+12*\i\relax}{\tiny $Q_\i$}
+  }
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (-0.22,-1.4) -- (1.87,-1.4)
+    node[midway, below=5pt, dim] {$(q{+}1)\,\ell$ columns};
+  \draw[flow] (2.2,0) -- (2.9,0) node[midway, above, dim] {orth};
+  \mat{K}{3.8}{0}{1.6}{2.6}{cQ!60}{$K$}
+  \leftlab{q0}{$3g$}
+\end{tikzpicture}
+\end{columns}
+\end{frame}
+
+\begin{frame}{S7. Hybrid AGF: only H1 needs rebuilding}
+\headline{Compute the own and H0 rows with the lazy sparse operator and rebuild only H1: about two thirds less dense arithmetic.}
+\begin{columns}[c]
+\column{0.55\textwidth}
+\small
+\begin{enumerate}
+  \item Split the rows: $Z = \begin{bmatrix} Z_{01} \\ Z_1 \end{bmatrix}$, $Z_{01}$ = own + H0 ($2g$ rows), $Z_1$ = H1 ($g$ rows). Split $Q$ the same way into $Q_{01}$, $Q_1$.
+  \item $Z^{\top}Q = Z_{01}^{\top}Q_{01} + Z_1^{\top}Q_1$ (block multiplication).
+  \item Call that $M$ ($n \times \ell$). Then $ZZ^{\top}Q = \begin{bmatrix} Z_{01}M \\ Z_1 M \end{bmatrix}$.
+  \item Products with $Z_{01}$ and $Z_{01}^{\top}$ go through the lazy operator (sparse, as for M = 0). Only products with $Z_1$ need dense chunks.
+\end{enumerate}
+\column{0.45\textwidth}
+\centering
+\begin{tikzpicture}
+  \mat{o}{0}{1.1}{3.6}{1.0}{cOwn}{own}
+  \mat{h0}{0}{0.1}{3.6}{1.0}{cHzero}{H0}
+  \mat{h1}{0}{-0.9}{3.6}{1.0}{cHone}{H1}
+  \draw[decorate, decoration={brace, amplitude=4pt}] (1.95,1.6) -- (1.95,-0.4)
+    node[midway, right=6pt, dim, align=left] {sparse operator,\\never built};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (1.95,-0.4) -- (1.95,-1.4)
+    node[midway, right=6pt, dim, align=left] {rebuilt per\\chunk (dense)};
+\end{tikzpicture}
+\end{columns}
+
+\vspace{1mm}
+\small
+\begin{itemize}
+  \item \textbf{Dense multiply:} $g$ of the $3g$ rows stay dense, so two thirds of the dense flops go.
+  \item \textbf{Rebuild:} drops the H0 neighbour sum: 15 of the $15 + 2\times30 = 75$ neighbour terms per cell, i.e.\ 20\% of the rebuild work.
+  \item \textbf{Catch:} the sparse H0 forward product $X(WM)$ needs all of $M$ first ($n \times 60$, 5 GB at $10^7$ cells), so each pass becomes ``compute $M$ over all cells, then the forward product'', not one chunk at a time.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{S8. The chunk builder kernel (implemented, measured)}
+\headline{A C++ kernel that touches only the nonzeros of $X$ builds a chunk 1.2--8.5 times faster than the previous method.}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\footnotesize
+Column $j$ of the neighbour product (the sum inside H0 and H1):
+\[
+P_{:,j} = \sum_{i \in N(j)} w_{ij}\, X_{:,i} \qquad (N(j) = \text{neighbours of } j)
+\]
+\begin{enumerate}
+  \item \textbf{Previous method (densify):} copy the needed columns of $X$ into a dense matrix, then multiply. Cost: $2g$ flops per neighbour term, zeros included.
+  \item \textbf{Kernel (scatter-add):} for each neighbour, add $w_{ij}$ times each \emph{nonzero} of $X_{:,i}$ into $P_{:,j}$. Cost: $2\,\mathrm{nnz}(X_{:,i})$ flops per term. No sparse intermediate.
+  \item R's own sparse $\times$ sparse product is worst: its result is nearly dense (each column mixes about 75 neighbour columns), but is stored in a slow sparse format.
+\end{enumerate}
+\column{0.5\textwidth}
+\centering\footnotesize
+Time to build one 3,639-cell chunk, DLPFC (2,000 genes), with $X$ randomly thinned to each density; seconds:
+
+\vspace{1mm}
+\begin{tabular}{rrrr}
+\toprule
+density & R sparse$\times$sparse & densify & C++ kernel \\
+\midrule
+52\% & 1.02 & 0.25 & 0.21 \\
+26\% & 1.26 & 0.28 & 0.11 \\
+13\% & 1.05 & 0.30 & 0.061 \\
+6\% & 0.66 & 0.28 & 0.039 \\
+3\% & 0.42 & 0.27 & 0.032 \\
+\bottomrule
+\end{tabular}
+
+\vspace{1mm}
+\raggedright
+Kernel vs densify: 0.25/0.21 = 1.2 times faster at 52\% density, 0.27/0.032 = 8.5 times at 3\% (Xenium-like). Results identical to $2\times10^{-15}$.
+\end{columns}
+\end{frame}
+
+\begin{frame}{S9. Supplement summary}
+\headline{Keep the lazy operator for M = 0; get accuracy from Krylov, not more power iterations; upgrade the AGF path with block Krylov, then the hybrid.}
+\begin{enumerate}
+  \item \textbf{M = 0:} a block solver on the lazy sparse operator should speed up the PCA step about 1.5--4 times (prediction). The larger gain comes when $X$ is on disk: about 12 reads of $X$ instead of several hundred.
+  \item \textbf{Accuracy needs a Krylov method:} in a flat noise bulk, plain power iteration barely improves (S5).
+  \item \textbf{Block Krylov costs little here:} keep the $Q_i$ already computed; same passes, wider final pass (S6).
+  \item \textbf{AGF upgrades, in order:} block Krylov; then the hybrid (two thirds fewer dense flops, S7). The C++ chunk builder is already in (S8).
+\end{enumerate}
+\end{frame}
+
+\end{document}
