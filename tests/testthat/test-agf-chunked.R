@@ -256,3 +256,98 @@ test_that("parallel per-group neighbour search equals the serial one", {
     p <- .agfNeighbors(locs, gi, 15L, "kNN_median", num_cores = 2L)
     expect_equal(p, s)
 })
+
+# --- Sparse-block chunks: every storage mode gives the same matrix and PCs ---
+
+# Counts with most entries zero, so the own and H0 blocks are genuinely sparse
+sparse_spe <- function(se) {
+    x <- counts(se)
+    x[x < 12] <- 0
+    counts(se) <- as(x, "dgCMatrix")
+    se
+}
+
+test_that("sparse-block chunks rebuild the BANKSY matrix in every mode", {
+    sp <- sparse_spe(spe)
+    ref <- computeBanksy(sp, assay_name = "counts", compute_agf = TRUE,
+                         k_geom = k_geom, verbose = FALSE)
+    locs <- spatialCoords(sp)
+    knn <- lapply(k_geom, function(k) computeNeighbors(locs, k_geom = k))
+    for (M in 0:1) {
+        z_ref <- unname(as.matrix(getBanksyMatrix(
+            ref, M = M, lambda = lambda, scale = TRUE, verbose = FALSE)))
+        for (mode in list(FALSE, TRUE, NULL)) {
+            ctrl <- .agfControl(list(chunk_size = 137L, sparse = mode,
+                                     sparse_max_density = 0.5), npcs, NULL)
+            prep <- .agfPrepare(counts(sp), knn[[1]],
+                                if (M == 1L) knn[[2]], locs, NULL,
+                                scale = TRUE, split_scale = FALSE,
+                                ctrl = ctrl, npcs = npcs, seed = NULL,
+                                verbose = FALSE)
+            expect_equal(.agfFullMatrix(prep, lambda), z_ref,
+                         tolerance = 1e-10,
+                         label = sprintf("M = %d, sparse = %s", M,
+                                         format(mode)))
+        }
+    }
+})
+
+test_that("chunk products equal dense products in every mode, with groups", {
+    sp <- sparse_spe(spe)
+    locs <- spatialCoords(sp)
+    knn <- lapply(k_geom, function(k) computeNeighbors(locs, k_geom = k))
+    groups <- list(which(locs[, 1] < median(locs[, 1])),
+                   which(locs[, 1] >= median(locs[, 1])))
+    for (mode in list(FALSE, TRUE)) {
+        ctrl <- .agfControl(list(chunk_size = 200L, sparse = mode,
+                                 method = "gram"), npcs, NULL)
+        prep <- .agfPrepare(counts(sp), knn[[1]], knn[[2]], locs, groups,
+                            scale = TRUE, split_scale = TRUE, ctrl = ctrl,
+                            npcs = npcs, seed = NULL, verbose = FALSE)
+        sc <- .agfScaling(prep, lambda)
+        Z <- .agfFullMatrix(prep, lambda)
+        set.seed(3)
+        Q <- matrix(rnorm(prep$F * 7), prep$F, 7)
+        Y <- matrix(0, prep$F, 7)
+        A <- matrix(0, prep$n_cells, 7)
+        G <- matrix(0, prep$F, prep$F)
+        for (J in prep$chunks) {
+            b <- .agfBlocks(prep$X, prep$mats, J, prep$s)
+            A[J, ] <- .agfChunkProd(b, J, sc, prep$s, Q, Y)
+            .agfChunkGram(G, b, J, sc, prep$s)
+        }
+        .agfGramFinish(G, sc, prep$n_group)
+        lab <- sprintf("sparse = %s", format(mode))
+        expect_equal(A, crossprod(Z, Q), tolerance = 1e-10, label = lab)
+        expect_equal(Y, Z %*% crossprod(Z, Q), tolerance = 1e-10, label = lab)
+        expect_equal(G, tcrossprod(Z), tolerance = 1e-10, label = lab)
+    }
+})
+
+test_that("rsvd and gram give the same PCs in every sparse mode", {
+    sp <- sparse_spe(both)
+    for (method in c("rsvd", "gram")) {
+        e <- lapply(list(FALSE, TRUE), function(mode) agf_pca(
+            sp, group = "sample", seed = 7,
+            agf_control = list(method = method, chunk_size = 300L,
+                               sparse = mode)))
+        # 1e-6: sin_theta itself cannot resolve below about sqrt(eps) = 1.5e-8
+        expect_lt(sin_theta(e[[1]], e[[2]], npcs), 1e-6)
+        e2 <- agf_pca(sp, group = "sample", seed = 7, num_cores = 2L,
+                      agf_control = list(method = method, chunk_size = 300L,
+                                         sparse = TRUE))
+        expect_lt(sin_theta(e[[2]], e2, npcs), 1e-6)
+    }
+})
+
+test_that("large covariance matrices are passed through files exactly", {
+    G <- matrix(rnorm(9), 3, 3)
+    path <- local({
+        f <- tempfile(fileext = ".bin")
+        con <- file(f, "wb"); writeBin(as.vector(G), con); close(con)
+        f
+    })
+    H <- matrix(1, 3, 3)
+    expect_equal(.agfGramCollect(list(H, path), 3L), G + 1)
+    expect_false(file.exists(path))
+})

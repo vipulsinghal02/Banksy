@@ -38,6 +38,11 @@
          chunk_size = NULL,     # cells per chunk; NULL derives from memory
          mem_per_worker_gb = 2, # target memory per worker for chunk buffers
          num_cores = 1L,        # parallel workers over chunks (fork, unix)
+         knn_cores = NULL,      # workers for the per-group neighbour search;
+                                # NULL: all cores (its memory is small)
+         sparse = NULL,         # keep sparse blocks sparse: NULL (decide from
+                                # density), TRUE (own and H0) or FALSE
+         sparse_max_density = 0.15, # densest block still treated as sparse
          center = TRUE)         # centre H1 in local neighbourhoods
 }
 
@@ -96,9 +101,12 @@
     if (verbose) message('Computing neighbors (k_geom = ',
                          paste(k_geom, collapse = ', '), ')')
     t0 <- proc.time()[["elapsed"]]
+    knn_cores <- if (is.null(ctrl$knn_cores)) {
+        if (.Platform$OS.type == "unix") parallel::detectCores() else 1L
+    } else ctrl$knn_cores
     knn <- lapply(k_geom, function(kg)
         .agfNeighbors(locs, group_idx, kg, spatial_mode,
-                      num_cores = ctrl$num_cores, ...))
+                      num_cores = knn_cores, ...))
     t_neighbors <- proc.time()[["elapsed"]] - t0
 
     prep <- .agfPrepare(
@@ -285,61 +293,258 @@
     R
 }
 
-# Growth of R's memory in use (MB) in a chunk worker that triggers a full
-# garbage collection; see .agfMapChunks. Option Banksy.agf_gc_mb overrides.
-.agfGcMb <- function() getOption('Banksy.agf_gc_mb', 256)
+# --- Sparse-block chunks ----------------------------------------------------
+# A chunk's raw BANKSY columns rbind(own, H0[, H1]) are held as a sparse prefix
+# S (rows 1..s) and a dense remainder H (rows s+1..F). s is 0 (all dense),
+# n_genes (own sparse) or 2 * n_genes (own and H0 sparse); see .agfSparseRows.
+# The own block has the sparsity of X; H0 = X W0 has at most k times as many
+# nonzeros. H1 = |X C| is dense. Products with Z = D (R - mu 1^T) are formed
+# from S and H directly, with the centring as rank-one corrections, so the
+# sparse rows are never densified: their cost scales with nnz, not n_genes.
 
-# Run f(J, t) over all chunks and fold the results with combine(acc, x)
-# (combine(NULL, x) must return x). With num_cores > 1, chunks are dealt
-# round-robin to forked workers, each folding its own share.
-.agfMapChunks <- function(chunks, f, combine, num_cores = 1L) {
-    run <- function(ts, forked = TRUE) {
-        acc <- NULL
-        floor_mb <- NULL
-        # the serial path runs in the master, whose own GC trigger fits
-        gc_mb <- if (forked) .agfGcMb() else Inf
-        for (t in ts) {
-            acc <- combine(acc, f(chunks[[t]], t))
-            # Collect the chunk's dense temporaries now. A forked worker
-            # inherits the master's GC trigger, sized for the master's large
-            # heap, so R alone would let the garbage of chunk after chunk
-            # pile up to about the master's size in every worker.
-            # A young-generation collection is cheap but misses buffers that
-            # survived one collection and were promoted; those still pile up
-            # (to 2-3x the planner's per-worker estimate). A full collection
-            # frees them but costs time in proportion to the inherited heap,
-            # so run one only when memory in use has grown by gc_mb since the
-            # last one. Measured on 1M ABCA-4 cells, M = 1 gram, 4 workers,
-            # peak / time: young only 23.4 GB / 170 s; full every chunk
-            # 17.0 GB / 207 s; full after 256 MB of growth 18.8 GB / 181 s.
-            used <- sum(gc(verbose = FALSE, full = FALSE)[, 2L])
-            if (is.null(floor_mb)) {
-                floor_mb <- used
-            } else if (used > floor_mb + gc_mb) {
-                floor_mb <- sum(gc(verbose = FALSE, full = TRUE)[, 2L])
-            }
-        }
-        acc
+.agfBlocks <- function(X, mats, J, s) {
+    g <- nrow(X)
+    nj <- length(J)
+    agf <- !is.null(mats$Cre)
+    W0 <- mats$W0[, J, drop = FALSE]
+    C <- if (agf) cbind(mats$Cre[, J, drop = FALSE],
+                        mats$Cim[, J, drop = FALSE])
+    if (inherits(X, 'dgCMatrix')) {
+        Xs <- X
+        own <- X[, J, drop = FALSE]
+    } else {
+        # other backends: realize only the chunk and its neighbours, sparse
+        nb <- sort.int(unique.default(c(J, W0@i + 1L, if (agf) C@i + 1L)))
+        Xs <- .agfAsChunk(X[, nb, drop = FALSE])
+        if (!inherits(Xs, 'dgCMatrix'))
+            Xs <- as(as(Xs, 'CsparseMatrix'), 'generalMatrix')
+        W0 <- W0[nb, , drop = FALSE]
+        if (agf) C <- C[nb, , drop = FALSE]
+        own <- Xs[, match(J, nb), drop = FALSE]
     }
-    if (num_cores <= 1L || length(chunks) == 1L)
-        return(run(seq_along(chunks), forked = FALSE))
-    shares <- split(seq_along(chunks),
-                    rep_len(seq_len(num_cores), length(chunks)))
-    parts <- parallel::mclapply(shares, run, mc.cores = num_cores,
-                                mc.preschedule = TRUE)
-    # mclapply returns a try-error for a failed worker, and NULL for one the
-    # OS killed (usually out of memory)
-    for (p in parts) {
-        if (is.null(p))
-            stop('a chunk worker was killed, most likely out of memory: ',
-                 'lower agf_control$chunk_size or num_cores')
-        if (inherits(p, 'try-error'))
-            stop('a chunk worker failed: ', as.character(p))
+    dense <- list()
+    if (s < g) dense$own <- as.matrix(own)
+    if (s >= 2L * g) {
+        H0 <- Xs %*% W0
+        H0@x <- abs(H0@x)      # as computeHarmonics; a no-op for X >= 0
+    } else {
+        dense$h0 <- abs(agf_sparse_dense_product(Xs@i, Xs@p, Xs@x, g,
+                                                 W0@i, W0@p, W0@x))
     }
-    Reduce(combine, parts, NULL)
+    if (agf) {
+        P <- agf_sparse_dense_product(Xs@i, Xs@p, Xs@x, g, C@i, C@p, C@x)
+        re <- P[, seq_len(nj), drop = FALSE]
+        im <- P[, nj + seq_len(nj), drop = FALSE]
+        dense$h1 <- sqrt(re * re + im * im)
+    }
+    S <- if (s == 0L) NULL else if (s == g) own else rbind(own, H0)
+    if (!is.null(S)) dimnames(S) <- NULL
+    H <- if (length(dense)) do.call(rbind, unname(dense)) else NULL
+    if (!is.null(H)) dimnames(H) <- NULL
+    list(S = S, H = H)
 }
 
-# Chan et al. pairwise merge of (n, mean, m2) plus running min/max per row
+# Dense raw columns from blocks (tests and small data)
+.agfBlocksDense <- function(b) rbind(if (!is.null(b$S)) as.matrix(b$S), b$H)
+
+# Rows kept sparse: the own block when its density is below
+# sparse_max_density, and H0 too when it also is. Measured on one chunk.
+.agfSparseRows <- function(X, mats, J, ctrl) {
+    g <- nrow(X)
+    if (isFALSE(ctrl$sparse)) return(0L)
+    if (isTRUE(ctrl$sparse)) return(2L * g)
+    b <- .agfBlocks(X, mats, J, 2L * g)
+    cells <- g * length(J)
+    d_own <- sum(b$S@i < g) / cells
+    d_h0 <- sum(b$S@i >= g) / cells
+    thr <- ctrl$sparse_max_density
+    if (d_own >= thr) 0L else if (d_h0 >= thr) g else 2L * g
+}
+
+# The stat groups present in chunk J, with their columns
+.agfGroupsIn <- function(J, cell_group) {
+    if (is.null(cell_group)) return(list(list(g = 1L, cols = seq_along(J))))
+    gj <- cell_group[J]
+    lapply(unique(gj), function(g) list(g = g, cols = which(gj == g)))
+}
+
+# diag(d) %*% S for a dgCMatrix, without changing its pattern
+.agfScaleRows <- function(S, d) {
+    S@x <- S@x * d[S@i + 1L]
+    S
+}
+
+# A = Z_J^T Q (|J| x k), and Y += Z_J A in place when Y is given. With
+# raw = TRUE, Z_J is replaced by the unscaled, uncentred R_J.
+.agfChunkProd <- function(b, J, sc, s, Q, Y = NULL, raw = FALSE) {
+    F <- nrow(Q)
+    k <- ncol(Q)
+    iS <- seq_len(s)
+    iH <- if (s < F) (s + 1L):F else integer(0)
+    QS <- Q[iS, , drop = FALSE]
+    QH <- Q[iH, , drop = FALSE]
+    A <- matrix(0, length(J), k)
+    groups <- if (raw) .agfGroupsIn(J, NULL) else .agfGroupsIn(J, sc$cell_group)
+    for (gr in groups) {
+        cols <- gr$cols
+        if (!raw) {
+            d <- sc$d[, gr$g]
+            mt <- d * sc$mu[, gr$g]
+        }
+        St <- if (s > 0L) {
+            x <- b$S[, cols, drop = FALSE]
+            if (raw) x else .agfScaleRows(x, d[iS])
+        }
+        Ht <- if (length(iH)) {
+            x <- b$H[, cols, drop = FALSE]
+            if (raw) x else d[iH] * x
+        }
+        Ag <- matrix(0, length(cols), k)
+        if (!is.null(St)) Ag <- Ag + as.matrix(crossprod(St, QS))
+        if (!is.null(Ht)) Ag <- Ag + crossprod(Ht, QH)
+        if (!raw) Ag <- sweep(Ag, 2L, drop(crossprod(mt, Q)))
+        A[cols, ] <- Ag
+        if (!is.null(Y)) {
+            delta <- rbind(if (!is.null(St)) as.matrix(St %*% Ag),
+                           if (!is.null(Ht)) Ht %*% Ag)
+            if (!raw) delta <- delta - tcrossprod(mt, colSums(Ag))
+            agf_add_inplace(Y, delta)
+        }
+    }
+    A
+}
+
+# lower(G) += sum over the chunk's columns of z z^T without the centring:
+# (D R)(D R)^T, per stat group. The centring, - sum_g n_g mu~_g mu~_g^T with
+# mu~ = D mu, is applied once at the end (.agfGramFinish).
+.agfChunkGram <- function(G, b, J, sc, s) {
+    F <- nrow(G)
+    iS <- seq_len(s)
+    iH <- if (s < F) (s + 1L):F else integer(0)
+    for (gr in .agfGroupsIn(J, sc$cell_group)) {
+        d <- sc$d[, gr$g]
+        cols <- gr$cols
+        St <- NULL
+        if (s > 0L) {
+            St <- .agfScaleRows(b$S[, cols, drop = FALSE], d[iS])
+            agf_gram_sparse_lower(G, St@i, St@p, St@x)
+        }
+        if (length(iH)) {
+            Ht <- d[iH] * b$H[, cols, drop = FALSE]
+            agf_syrk_lower(G, Ht, s, 1)
+            if (!is.null(St)) agf_gram_cross_lower(G, St@i, St@p, St@x, Ht, s)
+        }
+    }
+    invisible(G)
+}
+
+.agfGramFinish <- function(G, sc, n_group) {
+    B <- sweep(sc$d * sc$mu, 2L, sqrt(n_group), `*`)
+    agf_syrk_lower(G, B, 0L, -1)
+    agf_symmetrize_lower(G)
+    invisible(G)
+}
+
+# Feature statistics of a chunk's columns cols (raw), for the Chan merge
+.agfStatsBlocks <- function(b, cols, s) {
+    n <- length(cols)
+    out <- list(n = n, mean = NULL, m2 = NULL, min = NULL, max = NULL)
+    if (s > 0L) {
+        S <- b$S[, cols, drop = FALSE]
+        rs <- agf_csc_rowstats(S@i, S@p, S@x, nrow(S), ncol(S))
+        mu <- rs$sum / n
+        out$mean <- mu
+        out$m2 <- pmax(rs$sumsq - rs$sum * mu, 0)
+        out$min <- rs$min
+        out$max <- rs$max
+    }
+    if (!is.null(b$H)) {
+        st <- .agfStatsChunk(b$H[, cols, drop = FALSE])
+        out$mean <- c(out$mean, st$mean)
+        out$m2 <- c(out$m2, st$m2)
+        out$min <- c(out$min, st$min)
+        out$max <- c(out$max, st$max)
+    }
+    out
+}
+
+# Fold step(acc, J, t) over the chunks, starting each worker from init().
+# Accumulators are updated in place where possible (agf_add_inplace and the
+# gram kernels), so a worker produces little garbage: a young-generation
+# collection after each chunk frees it, and no full collection is needed (a
+# full one would mark, and so copy-on-write, the whole inherited heap of the
+# main process). Workers stop if the main process has died, so an
+# out-of-memory kill of the main process leaves no orphans. Returns the
+# workers' results, finished by finish(), as a list; merge them with merge().
+.agfReduceChunks <- function(chunks, init, step, num_cores = 1L,
+                             finish = identity, merge = NULL) {
+    master <- Sys.getpid()
+    run <- function(ts, forked) {
+        acc <- init()
+        for (t in ts) {
+            if (forked && !isTRUE(tools::pskill(master, 0L)))
+                tools::pskill(Sys.getpid(), tools::SIGKILL)
+            acc <- step(acc, chunks[[t]], t)
+            gc(verbose = FALSE, full = FALSE)
+        }
+        if (forked) finish(acc) else acc
+    }
+    if (num_cores <= 1L || length(chunks) == 1L) {
+        parts <- list(run(seq_along(chunks), FALSE))
+    } else {
+        shares <- split(seq_along(chunks),
+                        rep_len(seq_len(num_cores), length(chunks)))
+        parts <- parallel::mclapply(shares, run, forked = TRUE,
+                                    mc.cores = num_cores,
+                                    mc.preschedule = TRUE)
+        for (p in parts) {
+            if (is.null(p))
+                stop('a chunk worker was killed, most likely out of memory: ',
+                     'lower agf_control$chunk_size or num_cores')
+            if (inherits(p, 'try-error'))
+                stop('a chunk worker failed: ', as.character(p))
+        }
+    }
+    if (is.null(merge)) return(parts)
+    Reduce(merge, parts)
+}
+
+# Workers return F x F matrices through files when they are large, so the
+# main process never holds more than one of them besides the sum
+.agfGramToFile <- function(G) {
+    if (as.double(nrow(G))^2 * 8 < 2e9) return(G)
+    path <- tempfile('agf_gram_', fileext = '.bin')
+    con <- file(path, 'wb')
+    on.exit(close(con))
+    writeBin(as.vector(G), con)
+    path
+}
+
+.agfGramCollect <- function(parts, F) {
+    G <- NULL
+    for (p in parts) {
+        if (is.character(p)) {
+            con <- file(p, 'rb')
+            if (is.null(G)) {
+                G <- matrix(readBin(con, 'double', n = F * F), F, F)
+            } else {
+                bc <- max(1L, floor(2.5e8 / F))   # about 2 GB per block
+                for (c0 in seq(0L, F - 1L, by = bc)) {
+                    k <- min(bc, F - c0)
+                    agf_add_cols_inplace(G, readBin(con, 'double', n = F * k), c0)
+                }
+            }
+            close(con)
+            unlink(p)
+        } else if (is.null(G)) {
+            G <- p
+        } else {
+            agf_add_inplace(G, p)
+        }
+    }
+    G
+}
+
 .agfStatsMerge <- function(a, b) {
     if (is.null(a)) return(b)
     if (is.null(b)) return(a)
@@ -414,6 +619,11 @@
                          chunk_size, ' cells, ', ctrl$num_cores, ' worker(s)')
 
     mats <- .agfWeightMats(knn0, knn1, n_cells, center = ctrl$center)
+    s_rows <- .agfSparseRows(X, mats, chunks[[1]], ctrl)
+    if (verbose) message('  sparse rows: ', s_rows, ' of ', F,
+                         c(' (all dense)', ' (own expression)',
+                           ' (own expression and neighbour mean)')[
+                               1L + (s_rows >= n_genes) + (s_rows >= 2L * n_genes)])
 
     # Pass 1: statistics. Without per-group scaling, the same pass also
     # accumulates T = sum_J R_J (R_J^T P) for a fixed block P, from which the
@@ -421,20 +631,23 @@
     merge_start <- ctrl$method == "rsvd" && n_stat_groups == 1L
     P <- if (merge_start) .agfStartBlock(F, ell, seed) else NULL
     t0 <- proc.time()[["elapsed"]]
-    acc <- .agfMapChunks(chunks, function(J, t) {
-        R <- .agfChunkRaw(X, mats, J)
-        gj <- if (is.null(stat_group)) rep(1L, length(J)) else stat_group[J]
-        st <- lapply(seq_len(n_stat_groups), function(g) {
-            cols <- which(gj == g)
-            if (length(cols) == 0L) NULL
-            else .agfStatsChunk(R[, cols, drop = FALSE])
+    acc <- .agfReduceChunks(chunks,
+        init = function() list(st = vector('list', n_stat_groups),
+                               T = if (merge_start) matrix(0, F, ell)),
+        step = function(acc, J, t) {
+            b <- .agfBlocks(X, mats, J, s_rows)
+            gj <- if (is.null(stat_group)) rep(1L, length(J)) else stat_group[J]
+            for (g in unique(gj))
+                acc$st[[g]] <- .agfStatsMerge(
+                    acc$st[[g]], .agfStatsBlocks(b, which(gj == g), s_rows))
+            if (merge_start)
+                .agfChunkProd(b, J, NULL, s_rows, P, acc$T, raw = TRUE)
+            acc
+        }, num_cores = ctrl$num_cores,
+        merge = function(a, b) {
+            if (merge_start) agf_add_inplace(a$T, b$T)
+            list(st = Map(.agfStatsMerge, a$st, b$st), T = a$T)
         })
-        list(st = st, T = if (merge_start) R %*% crossprod(R, P))
-    }, function(a, b) {
-        if (is.null(a)) return(b)
-        list(st = Map(.agfStatsMerge, a$st, b$st),
-             T = if (merge_start) a$T + b$T)
-    }, ctrl$num_cores)
     t_stats <- proc.time()[["elapsed"]] - t0
     if (verbose) message(sprintf('  pass 1 (statistics%s): %.1fs',
                                  if (merge_start) ' + start' else '', t_stats))
@@ -457,6 +670,7 @@
          cell_group = stat_group, n_genes = n_genes, n_cells = n_cells,
          M = M, F = F, ell = ell, seed = seed, scale = scale,
          T = acc$T, P = P, n_total = n_cells, t_stats = t_stats,
+         s = s_rows, n_group = vapply(st, `[[`, numeric(1), 'n'),
          gene_names = rownames(X), cell_names = colnames(X))
 }
 
@@ -481,16 +695,46 @@
 .agfSolve <- function(prep, lambda, npcs, ctrl, verbose) {
     sc <- .agfScaling(prep, lambda)
     X <- prep$X; mats <- prep$mats; chunks <- prep$chunks
-    zchunk <- function(J) .agfChunkScaled(.agfChunkRaw(X, mats, J), J, sc)
+    F <- prep$F; s_rows <- prep$s
+    blocks <- function(J) .agfBlocks(X, mats, J, s_rows)
     nc <- ctrl$num_cores
     # Total variance of Z, from the statistics (for diagnostics)
     total_ss <- sum(sc$d^2 * prep$m2)
     timings <- c(stats = prep$t_stats)
+    # One pass of Y = Z Z^T Q, accumulated in place
+    power <- function(Q) .agfReduceChunks(chunks,
+        init = function() matrix(0, F, ncol(Q)),
+        step = function(Y, J, t) {
+            .agfChunkProd(blocks(J), J, sc, s_rows, Q, Y)
+            Y
+        }, num_cores = nc,
+        merge = function(a, b) { agf_add_inplace(a, b); a })
+    # One pass of the rows Z_J^T Q of every chunk, with their Gram matrix
+    project <- function(Q) .agfReduceChunks(chunks,
+        init = function() list(G = matrix(0, ncol(Q), ncol(Q)),
+                               C = list(), J = list()),
+        step = function(acc, J, t) {
+            C <- .agfChunkProd(blocks(J), J, sc, s_rows, Q)
+            list(G = acc$G + crossprod(C), C = c(acc$C, list(C)),
+                 J = c(acc$J, list(J)))
+        }, num_cores = nc,
+        merge = function(a, b) list(G = a$G + b$G, C = c(a$C, b$C),
+                                    J = c(a$J, b$J)))
+    assemble <- function(fin, R) {
+        emb <- matrix(0, prep$n_cells, ncol(R))
+        for (i in seq_along(fin$J)) emb[fin$J[[i]], ] <- fin$C[[i]] %*% R
+        emb
+    }
 
     if (ctrl$method == "gram") {
         t0 <- proc.time()[["elapsed"]]
-        G <- .agfMapChunks(chunks, function(J, t) tcrossprod(zchunk(J)),
-                           function(a, b) if (is.null(a)) b else a + b, nc)
+        G <- .agfGramCollect(.agfReduceChunks(chunks,
+            init = function() matrix(0, F, F),
+            step = function(G, J, t) {
+                .agfChunkGram(G, blocks(J), J, sc, s_rows)
+                G
+            }, num_cores = nc, finish = .agfGramToFile), F)
+        .agfGramFinish(G, sc, prep$n_group)
         eg <- .agfTopEigen(G, npcs)
         rm(G)
         V <- eg$vectors
@@ -499,8 +743,7 @@
         if (verbose) message(sprintf('  pass 2 (covariance): %.1fs',
                                      timings[["gram"]]))
         t0 <- proc.time()[["elapsed"]]
-        emb <- .agfEmbed(chunks, function(J) crossprod(zchunk(J), V),
-                         prep$n_cells, npcs, nc)
+        emb <- assemble(project(V), diag(npcs))
         timings["embed"] <- proc.time()[["elapsed"]] - t0
         if (verbose) message(sprintf('  pass 3 (embeddings): %.1fs',
                                      timings[["embed"]]))
@@ -519,11 +762,7 @@
                               tcrossprod(prep$mu[, 1], crossprod(prep$P, prep$mu[, 1])))
         passes <- 1L
     } else {
-        Q <- .agfOrth(.agfStartBlock(prep$F, prep$ell, prep$seed))
-        Y <- .agfMapChunks(chunks, function(J, t) {
-            Z <- zchunk(J)
-            Z %*% crossprod(Z, Q)
-        }, function(a, b) if (is.null(a)) b else a + b, nc)
+        Y <- power(.agfOrth(.agfStartBlock(prep$F, prep$ell, prep$seed)))
         passes <- 2L
         timings["start"] <- proc.time()[["elapsed"]] - t0
         if (verbose) message(sprintf('  pass 2 (start): %.1fs',
@@ -538,10 +777,7 @@
         it <- it + 1L
         Q <- .agfOrth(Y)
         t0 <- proc.time()[["elapsed"]]
-        Y <- .agfMapChunks(chunks, function(J, t) {
-            Z <- zchunk(J)
-            Z %*% crossprod(Z, Q)
-        }, function(a, b) if (is.null(a)) b else a + b, nc)
+        Y <- power(Q)
         passes <- passes + 1L
         timings[paste0("power", it)] <- proc.time()[["elapsed"]] - t0
         captured[it] <- .agfCaptured(Q, Y, npcs) / total_ss
@@ -558,20 +794,13 @@
     # rows of B^T; G = B B^T = sum_J C_J^T C_J.
     Q <- .agfOrth(Y)
     t0 <- proc.time()[["elapsed"]]
-    fin <- .agfMapChunks(chunks, function(J, t) {
-        C <- crossprod(zchunk(J), Q)
-        list(G = crossprod(C), C = list(C), J = list(J))
-    }, function(a, b) {
-        if (is.null(a)) return(b)
-        list(G = a$G + b$G, C = c(a$C, b$C), J = c(a$J, b$J))
-    }, nc)
+    fin <- project(Q)
     passes <- passes + 1L
     timings["final"] <- proc.time()[["elapsed"]] - t0
     eg <- eigen(fin$G, symmetric = TRUE)
     Ut <- eg$vectors[, seq_len(npcs), drop = FALSE]
     d <- sqrt(pmax(eg$values[seq_len(npcs)], 0))
-    emb <- matrix(0, prep$n_cells, npcs)
-    for (i in seq_along(fin$J)) emb[fin$J[[i]], ] <- fin$C[[i]] %*% Ut
+    emb <- assemble(fin, Ut)
     if (verbose) message(sprintf('  pass %d (final): %.1fs, captured %.4f',
                                  passes, timings[["final"]],
                                  sum(d^2) / total_ss))
@@ -598,16 +827,6 @@
     list(values = sv$d, vectors = sv$v)
 }
 
-.agfEmbed <- function(chunks, f, n_cells, npcs, nc) {
-    parts <- .agfMapChunks(chunks, function(J, t)
-        list(E = list(f(J)), J = list(J)),
-        function(a, b) if (is.null(a)) b else
-            list(E = c(a$E, b$E), J = c(a$J, b$J)), nc)
-    emb <- matrix(0, n_cells, npcs)
-    for (i in seq_along(parts$J)) emb[parts$J[[i]], ] <- parts$E[[i]]
-    emb
-}
-
 .agfResult <- function(prep, emb, loadings, d, diagnostics) {
     # Fix each PC's sign (largest-magnitude loading positive), so results do
     # not depend on summation order, chunking or worker count
@@ -617,6 +836,7 @@
     loadings <- sweep(loadings, 2, flip, `*`)
     emb <- sweep(emb, 2, flip, `*`)
     diagnostics$chunk_size <- prep$chunk_size
+    diagnostics$sparse_rows <- prep$s
     diagnostics$n_chunks <- length(prep$chunks)
     gn <- prep$gene_names
     if (is.null(gn)) gn <- paste0("gene", seq_len(prep$n_genes))
@@ -634,7 +854,8 @@
     sc <- .agfScaling(prep, lambda)
     Z <- matrix(0, prep$F, prep$n_cells)
     for (J in prep$chunks)
-        Z[, J] <- .agfChunkScaled(.agfChunkRaw(prep$X, prep$mats, J), J, sc)
+        Z[, J] <- .agfChunkScaled(
+            .agfBlocksDense(.agfBlocks(prep$X, prep$mats, J, prep$s)), J, sc)
     Z
 }
 
@@ -656,11 +877,12 @@
     out <- 8 * n_cells * (ell + npcs) * 2
     list(F = F, ell = ell, x = x, nbr = nbr, build = build, out = out,
          per_cell = 5 * 8 * F,
-         # each forked worker's own R overhead: garbage up to the full-GC
-         # threshold (.agfGcMb) and pages of the master's heap that it
-         # touches; measured 0.8-1.2 GB after the GC fix
+         # each forked worker's own R overhead (one chunk's garbage before
+         # the young-generation collection, and touched pages of the
+         # inherited heap)
          worker = 1e9,
-         gram = if (method == "gram") 2 * 8 * F^2 else 0,
+         # the covariance accumulator, updated in place: one F x F matrix
+         gram = if (method == "gram") 8 * F^2 else 0,
          base = 1.5e9)
 }
 

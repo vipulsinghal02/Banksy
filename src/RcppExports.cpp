@@ -27,6 +27,95 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// agf_csc_rowstats
+List agf_csc_rowstats(IntegerVector i, IntegerVector p, NumericVector x, int nrow, int ncol);
+RcppExport SEXP _Banksy_agf_csc_rowstats(SEXP iSEXP, SEXP pSEXP, SEXP xSEXP, SEXP nrowSEXP, SEXP ncolSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type i(iSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type p(pSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< int >::type nrow(nrowSEXP);
+    Rcpp::traits::input_parameter< int >::type ncol(ncolSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_csc_rowstats(i, p, x, nrow, ncol));
+    return rcpp_result_gen;
+END_RCPP
+}
+// agf_gram_sparse_lower
+void agf_gram_sparse_lower(NumericMatrix G, IntegerVector i, IntegerVector p, NumericVector x);
+RcppExport SEXP _Banksy_agf_gram_sparse_lower(SEXP GSEXP, SEXP iSEXP, SEXP pSEXP, SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type i(iSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type p(pSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    agf_gram_sparse_lower(G, i, p, x);
+    return R_NilValue;
+END_RCPP
+}
+// agf_gram_cross_lower
+void agf_gram_cross_lower(NumericMatrix G, IntegerVector i, IntegerVector p, NumericVector x, NumericMatrix H, int s);
+RcppExport SEXP _Banksy_agf_gram_cross_lower(SEXP GSEXP, SEXP iSEXP, SEXP pSEXP, SEXP xSEXP, SEXP HSEXP, SEXP sSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type i(iSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type p(pSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type H(HSEXP);
+    Rcpp::traits::input_parameter< int >::type s(sSEXP);
+    agf_gram_cross_lower(G, i, p, x, H, s);
+    return R_NilValue;
+END_RCPP
+}
+// agf_add_inplace
+void agf_add_inplace(NumericMatrix G, NumericMatrix A);
+RcppExport SEXP _Banksy_agf_add_inplace(SEXP GSEXP, SEXP ASEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type A(ASEXP);
+    agf_add_inplace(G, A);
+    return R_NilValue;
+END_RCPP
+}
+// agf_symmetrize_lower
+void agf_symmetrize_lower(NumericMatrix G);
+RcppExport SEXP _Banksy_agf_symmetrize_lower(SEXP GSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    agf_symmetrize_lower(G);
+    return R_NilValue;
+END_RCPP
+}
+// agf_syrk_lower
+void agf_syrk_lower(NumericMatrix G, NumericMatrix H, int s, double alpha);
+RcppExport SEXP _Banksy_agf_syrk_lower(SEXP GSEXP, SEXP HSEXP, SEXP sSEXP, SEXP alphaSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type H(HSEXP);
+    Rcpp::traits::input_parameter< int >::type s(sSEXP);
+    Rcpp::traits::input_parameter< double >::type alpha(alphaSEXP);
+    agf_syrk_lower(G, H, s, alpha);
+    return R_NilValue;
+END_RCPP
+}
+// agf_add_cols_inplace
+void agf_add_cols_inplace(NumericMatrix G, NumericVector B, int c0);
+RcppExport SEXP _Banksy_agf_add_cols_inplace(SEXP GSEXP, SEXP BSEXP, SEXP c0SEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type G(GSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type B(BSEXP);
+    Rcpp::traits::input_parameter< int >::type c0(c0SEXP);
+    agf_add_cols_inplace(G, B, c0);
+    return R_NilValue;
+END_RCPP
+}
 // banksy_forward_cpp
 NumericMatrix banksy_forward_cpp(List gcm_i_list, List gcm_p_list, List gcm_x_list, int gcm_nrow, int n_cells, List W_i_list, List W_p_list, List W_x_list, IntegerVector W_ncol_vec, List group_idx_list, NumericMatrix x, bool split_scale, NumericMatrix mu_own_mat, NumericMatrix sd_own_mat, NumericMatrix mu_h0_mat, NumericMatrix sd_h0_mat, NumericVector lam, Nullable<LogicalVector> valid_own_, Nullable<LogicalVector> valid_h0_);
 RcppExport SEXP _Banksy_banksy_forward_cpp(SEXP gcm_i_listSEXP, SEXP gcm_p_listSEXP, SEXP gcm_x_listSEXP, SEXP gcm_nrowSEXP, SEXP n_cellsSEXP, SEXP W_i_listSEXP, SEXP W_p_listSEXP, SEXP W_x_listSEXP, SEXP W_ncol_vecSEXP, SEXP group_idx_listSEXP, SEXP xSEXP, SEXP split_scaleSEXP, SEXP mu_own_matSEXP, SEXP sd_own_matSEXP, SEXP mu_h0_matSEXP, SEXP sd_h0_matSEXP, SEXP lamSEXP, SEXP valid_own_SEXP, SEXP valid_h0_SEXP) {
@@ -219,6 +308,13 @@ END_RCPP
 
 static const R_CallMethodDef CallEntries[] = {
     {"_Banksy_agf_sparse_dense_product", (DL_FUNC) &_Banksy_agf_sparse_dense_product, 7},
+    {"_Banksy_agf_csc_rowstats", (DL_FUNC) &_Banksy_agf_csc_rowstats, 5},
+    {"_Banksy_agf_gram_sparse_lower", (DL_FUNC) &_Banksy_agf_gram_sparse_lower, 4},
+    {"_Banksy_agf_gram_cross_lower", (DL_FUNC) &_Banksy_agf_gram_cross_lower, 6},
+    {"_Banksy_agf_add_inplace", (DL_FUNC) &_Banksy_agf_add_inplace, 2},
+    {"_Banksy_agf_symmetrize_lower", (DL_FUNC) &_Banksy_agf_symmetrize_lower, 1},
+    {"_Banksy_agf_syrk_lower", (DL_FUNC) &_Banksy_agf_syrk_lower, 4},
+    {"_Banksy_agf_add_cols_inplace", (DL_FUNC) &_Banksy_agf_add_cols_inplace, 3},
     {"_Banksy_banksy_forward_cpp", (DL_FUNC) &_Banksy_banksy_forward_cpp, 19},
     {"_Banksy_banksy_adjoint_cpp", (DL_FUNC) &_Banksy_banksy_adjoint_cpp, 20},
     {"_Banksy_h0_group_stats_cpp", (DL_FUNC) &_Banksy_h0_group_stats_cpp, 8},

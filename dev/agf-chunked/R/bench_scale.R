@@ -21,7 +21,10 @@ a <- parse_args(list(
     data = "dlpfc:151673", n_hvg = 2000, lambda = 0.2, k_geom = c(15, 30),
     npcs = 20, method = "rsvd", n_iter = 4, oversample = 10, chunk_size = 0,
     num_cores = 1, group = FALSE, tag = "", save_emb = "", M = 1,
-    out = "dev/agf-chunked/results/bench.csv"))
+    sparse = "auto", out = "dev/agf-chunked/results/bench.csv"))
+# sparse = auto (decide from density), TRUE (own and H0 sparse) or FALSE
+sparse_opt <- switch(a$sparse, auto = NULL, `TRUE` = TRUE, `FALSE` = FALSE,
+                     stop("sparse must be auto, TRUE or FALSE"))
 
 t_load <- proc.time()[["elapsed"]]
 se <- load_dataset(a$data, a$n_hvg)
@@ -41,7 +44,8 @@ r <- run_agf(se, a$lambda, a$npcs, a$k_geom, "data",
              group = if (a$group) "sample" else NULL,
              num_cores = a$num_cores, method = a$method, M = a$M,
              n_iter = a$n_iter, oversample = a$oversample,
-             chunk_size = if (a$chunk_size > 0) a$chunk_size else NULL)
+             chunk_size = if (a$chunk_size > 0) a$chunk_size else NULL,
+             sparse = sparse_opt)
 # The sparse operator records no per-pass diagnostics: fill with NA
 tm <- if (lazy_op) c(neighbors = NA, stats = NA) else r$diag$timings
 nz <- function(x) if (is.null(x)) NA else x
@@ -56,6 +60,7 @@ append_csv(data.frame(
     M = a$M, method = a$method,
     n_iter = a$n_iter, oversample = a$oversample,
     chunk_size = nz(r$diag$chunk_size), n_chunks = nz(r$diag$n_chunks),
+    sparse = a$sparse, sparse_rows = nz(r$diag$sparse_rows),
     num_cores = a$num_cores, passes = nz(r$diag$passes),
     t_load = t_load, t_total = r$time, t_neighbors = tm[["neighbors"]],
     t_stats = tm[["stats"]],

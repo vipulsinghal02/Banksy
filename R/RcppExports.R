@@ -5,6 +5,34 @@ agf_sparse_dense_product <- function(xi, xp, xx, g, wi, wp, wx) {
     .Call(`_Banksy_agf_sparse_dense_product`, xi, xp, xx, g, wi, wp, wx)
 }
 
+agf_csc_rowstats <- function(i, p, x, nrow, ncol) {
+    .Call(`_Banksy_agf_csc_rowstats`, i, p, x, nrow, ncol)
+}
+
+agf_gram_sparse_lower <- function(G, i, p, x) {
+    invisible(.Call(`_Banksy_agf_gram_sparse_lower`, G, i, p, x))
+}
+
+agf_gram_cross_lower <- function(G, i, p, x, H, s) {
+    invisible(.Call(`_Banksy_agf_gram_cross_lower`, G, i, p, x, H, s))
+}
+
+agf_add_inplace <- function(G, A) {
+    invisible(.Call(`_Banksy_agf_add_inplace`, G, A))
+}
+
+agf_symmetrize_lower <- function(G) {
+    invisible(.Call(`_Banksy_agf_symmetrize_lower`, G))
+}
+
+agf_syrk_lower <- function(G, H, s, alpha) {
+    invisible(.Call(`_Banksy_agf_syrk_lower`, G, H, s, alpha))
+}
+
+agf_add_cols_inplace <- function(G, B, c0) {
+    invisible(.Call(`_Banksy_agf_add_cols_inplace`, G, B, c0))
+}
+
 banksy_forward_cpp <- function(gcm_i_list, gcm_p_list, gcm_x_list, gcm_nrow, n_cells, W_i_list, W_p_list, W_x_list, W_ncol_vec, group_idx_list, x, split_scale, mu_own_mat, sd_own_mat, mu_h0_mat, sd_h0_mat, lam, valid_own_, valid_h0_) {
     .Call(`_Banksy_banksy_forward_cpp`, gcm_i_list, gcm_p_list, gcm_x_list, gcm_nrow, n_cells, W_i_list, W_p_list, W_x_list, W_ncol_vec, group_idx_list, x, split_scale, mu_own_mat, sd_own_mat, mu_h0_mat, sd_h0_mat, lam, valid_own_, valid_h0_)
 }
