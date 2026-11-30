@@ -1,0 +1,309 @@
+\documentclass[9pt,aspectratio=169]{beamer}
+\usetheme[progressbar=frametitle,numbering=fraction]{metropolis}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{etoolbox}
+\AtBeginEnvironment{itemize}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+\AtBeginEnvironment{enumerate}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+
+\title{BANKSY principal components at ten and twenty million cells}
+\subtitle{Results on one machine, 27--30 November 2026}
+\date{November 2026}
+\author{Vipul Singhal}
+
+\definecolor{cHead}{HTML}{23373B}
+\newcommand{\headline}[1]{%
+  {\color{cHead}\textbf{#1}}\par\vspace{0.5mm}\hrule\vspace{1.5mm}}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{On reading these slides}
+\headline{Each slide opens with a one-line statement; what follows is the argument for it.}
+\begin{itemize}
+  \item The opening lines, read in order, give the whole result.
+  \item All runs were made on one r8a.4xlarge instance: 16 cores, 123 GB of usable memory, no swap.
+  \item Times are wall-clock; memory is the peak summed over all processes (PSS) unless it is called ``main'', which is the main R process alone.
+  \item Two versions of the code were measured. The \emph{dense chunk builder} (Section 2) is the baseline. The \emph{sparse-block builder} (Section 3) replaced it.
+\end{itemize}
+\end{frame}
+
+\section{The method and the test}
+
+\begin{frame}{The matrix and the methods}
+\headline{The BANKSY matrix is never stored; it is rebuilt chunk by chunk on every pass.}
+\begin{itemize}
+  \item $Z$ has $F$ rows and one column per cell: the cell's expression, its neighbours' mean, and with the AGF ($M = 1$) the azimuthal Gabor feature. $F = 3g$ with the AGF, $2g$ without, for $g$ genes.
+  \item Column $j$ of $Z$ depends only on cell $j$ and its spatial neighbours, so a chunk of cells can be rebuilt from the expression matrix whenever it is needed.
+  \item \textbf{gram}: accumulate $Z Z^{\top} = \sum_J Z_J Z_J^{\top}$ over chunks in three passes, then take its leading eigenvectors. It is exact.
+  \item \textbf{rsvd} (the option name of the chunked iterative method): randomized subspace iteration, $n\_\mathrm{iter} + 3$ passes, carrying $20 + \mathrm{oversample}$ directions. It is approximate; its accuracy depends on $n\_\mathrm{iter}$ and on the spectrum.
+  \item \textbf{lazy}: the existing sparse operator with irlba, without the AGF only.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Measures of agreement}
+\headline{Two numbers describe how far one set of twenty components is from another.}
+\begin{itemize}
+  \item $\sin\theta_k$: the sine of the largest principal angle between the first $k$ components of two embeddings. It is $0$ when they span the same subspace, $1$ when some direction of one is orthogonal to the other.
+  \item \emph{Overlap}: the mean, over cells, of the Jaccard index of the cell's 20 nearest neighbours in the two 20-dimensional embeddings. It is $1$ when every neighbourhood is the same.
+  \item The measurement floor of $\sin\theta$ in double precision is about $3 \times 10^{-8}$.
+  \item gram is exact and serves as the reference; the lazy operator agrees with it to an overlap of $0.999$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The test design}
+\headline{Exact copies of one section must receive identical components, at any size.}
+\begin{enumerate}
+  \item Large inputs are made by laying exact copies of one real section side by side, with gaps wider than any neighbourhood.
+  \item Every cell of copy $c$ then has the same neighbours, and so the same column of $Z$, as its original in copy 1.
+  \item With per-copy scaling the statistics of every copy are equal; hence $Z Z^{\top}$ is a multiple of the original's, and its eigenvectors are the same.
+  \item The \emph{copy check} compares each copy's rows of the embedding with copy 1's. It passes when $\sin\theta_{20} \le 10^{-6}$ and the overlap is at least $0.999$.
+  \item The check proves that chunking and parallelism introduce no error. It does not prove accuracy: an inaccurate method gives every copy the same inaccurate answer.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{The copies, seen}
+\headline{The clusters of every copy coincide, as the argument requires.}
+\centering
+\includegraphics[height=0.74\textheight]{ec2_spatial_xenium_5M_all.png}
+\end{frame}
+
+\section{The baseline: the dense chunk builder}
+
+\begin{frame}{Time}
+\headline{Twenty million cells with the AGF were computed on one machine; gram in 83 minutes.}
+\centering
+\includegraphics[height=0.66\textheight]{ec2_time_vs_cells.png}\par
+\footnotesize rsvd here at its defaults ($n\_\mathrm{iter}$ 4, oversample 10): approximate, shown for cost only. Numbers above points: workers.
+\end{frame}
+
+\begin{frame}{Memory}
+\headline{At twenty million cells with the AGF the machine was nearly full.}
+\centering
+\includegraphics[height=0.66\textheight]{ec2_memory_vs_cells.png}\par
+\footnotesize The main process's peak, while the neighbour weights are built, is about 5--6 GB per million cells with the AGF.
+\end{frame}
+
+\begin{frame}{The copy check}
+\headline{Every chunked run passed, with the largest angle $4.7 \times 10^{-8}$.}
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\includegraphics[width=\linewidth]{ec2_copy_check.png}
+\end{column}
+\begin{column}{0.4\textwidth}\small
+\begin{itemize}
+  \item 19 chunked runs at 5, 10 and 20 million cells, 20 copies checked in each.
+  \item Worst $\sin\theta_{20}$: $3.3$--$4.7 \times 10^{-8}$; overlap $1.0$.
+  \item The lazy operator: $1.5$--$3.3 \times 10^{-5}$ over all 20 components, $3 \times 10^{-8}$ over the first 5. irlba's tolerance leaves its last components slightly inexact.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{What failed, and why}
+\headline{Four out-of-memory kills had two causes, both in R's handling of forked workers.}
+\begin{enumerate}
+  \item gram without the AGF, 10M ABCA-4, 16 workers: killed twice at 123 GB. In the last pass each worker's private memory doubled within 40 s.
+  \item Hypothesis: a full garbage collection in a worker marks the inherited heap of the main process, ten million cell names among it; marking writes to object headers, and the kernel copies those pages.
+  \item The 8-worker retry failed because 21 orphaned workers of the earlier attempts still held 75 GB: a killed main process leaves its forked workers alive.
+  \item gram with the AGF, 10M Xenium, 4 workers: killed at 120 GB, the same mechanism with a $15{,}000 \times 15{,}000$ matrix per worker.
+  \item Remedies, now in the code: accumulate in place, so that no full collection is needed in workers; each worker checks that its parent is alive.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Garbage collection in forked workers}
+\headline{A forked worker inherits a collection threshold fit for a heap of tens of gigabytes.}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{itemize}
+  \item Temporaries of chunk after chunk therefore pile up in each worker.
+  \item Collecting the young generation after each chunk, and fully after 256 MB of growth, fixes it.
+  \item Xenium 1M, gram without the AGF, 8 workers: 117 GB before, 53 GB after.
+\end{itemize}
+\end{column}
+\begin{column}{0.46\textwidth}\small
+\begin{tabular}{lrr}
+\toprule
+after each chunk & GB & s \\
+\midrule
+young only & 23.4 & 170 \\
+full every chunk & 17.0 & 207 \\
+full after 256 MB & 18.8 & 181 \\
+\bottomrule
+\end{tabular}\par
+\footnotesize ABCA-4 1M, $M = 1$, gram, 4 workers.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The planner}
+\headline{The memory planner must model the main process's build peak separately.}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\includegraphics[width=\linewidth]{ec2_planner_vs_measured.png}
+\end{column}
+\begin{column}{0.53\textwidth}\small
+\begin{itemize}
+  \item At 20M ABCA-4 the planner predicted 47--59 GB; 102--124 GB were measured.
+  \item The main process peaks while the sparse neighbour weights are built, before any worker exists; during the passes it holds only 55--60\% of that.
+  \item Two constraints are therefore needed: the build peak alone, and the pass-time main process plus the workers.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\section{The sparse-block builder}
+
+\begin{frame}{What changed}
+\headline{The new builder keeps the expression rows sparse and accumulates in place.}
+\begin{itemize}
+  \item The expression rows, and the neighbour-mean rows when their density is below 0.15, form a sparse block; the AGF rows are dense.
+  \item gram holds one $F \times F$ matrix per worker and adds each chunk into it in place; no full collection is needed.
+  \item Each worker checks that its parent is alive; the neighbour search uses all cores.
+  \item Gate at 1M cells, 24 combinations of data, method and sparse mode: every embedding equals the old one to $\sin\theta_{10} \le 7.6 \times 10^{-8}$.
+  \item An integer overflow in the merge of running variances, for groups of 393,543 cells, was found at 10M and fixed (counts in double precision).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Speed against the old builder}
+\headline{The sparse block speeds rsvd by 10--20\% and slows gram by up to 3.5 times.}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\includegraphics[width=\linewidth]{ec2_gate_old_vs_new.png}
+\end{column}
+\begin{column}{0.38\textwidth}\small
+\begin{itemize}
+  \item Xenium 1M with the AGF, gram: 1,164 s with the sparse block, 332 s with dense blocks.
+  \item The block coupling sparse and dense rows is added one non-zero at a time, a whole column of $G$ for each: it is bound by memory bandwidth.
+  \item gram should use dense blocks. For rsvd the threshold 0.15 should stay.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{rsvd at its defaults is not accurate enough}
+\headline{With four iterations the twentieth component is wrong, and on sequencing data much earlier.}
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+data, with the AGF & $\sin\theta_{10}$ & $\sin\theta_{20}$ & overlap \\
+\midrule
+ABCA-4 MERFISH, 1,122 genes & 0.0009 & 0.10 & 0.91 \\
+Xenium 5K, 5,000 genes & 0.0003 & 0.13 & 0.95 \\
+Visium HD crop, 17,213 genes & 0.95 & 1.00 & 0.24 \\
+MOSTA crop, 20,209 genes & 0.17 & 0.83 & 0.48 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\small The error of subspace iteration in direction $i$ falls like $(\sigma_{\ell+1}/\sigma_i)^{2(q+1)}$. When the spectrum is flat the ratio is near one, and only more iterations $q$ help.
+\end{frame}
+
+\begin{frame}{Cost of accuracy on the whole-transcriptome crops}
+\headline{Sixteen iterations reach an overlap of 0.98; thirty-two reach $5 \times 10^{-4}$.}
+\centering
+\includegraphics[height=0.74\textheight]{ec2_sweep_cost_accuracy.png}
+\end{frame}
+
+\begin{frame}{The number of iterations depends on the data}
+\headline{Imaging panels need eight iterations; sequencing-based panels need sixteen or more.}
+\begin{itemize}
+  \item ABCA-4 and Xenium, 1M and 10M: 8 iterations with oversample 40 give $\sin\theta_{20} \le 1.1 \times 10^{-5}$ and overlap $\ge 0.99997$.
+  \item Visium HD and MOSTA, whole transcriptome: 16 iterations give overlap $0.976$--$0.986$; 32 give $\ge 0.9996$.
+  \item Raising the oversampling alone does little.
+  \item The spectrum, not the number of genes, decides: the imaging panels decay fast, the sparse sequencing bins slowly.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{After selection of variable genes}
+\headline{With 2,000--5,000 variable genes rsvd neither converges nor saves time.}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\includegraphics[width=\linewidth]{ec2_hvg_test.png}
+\end{column}
+\begin{column}{0.38\textwidth}\small
+\begin{itemize}
+  \item gram (dense blocks): 13--38 s. rsvd with 16 iterations: 26--80 s, overlap 0.31--0.90.
+  \item gram uses less memory in total: 3.5 GB in one process against 11 GB in eight.
+  \item So after the usual selection of genes rsvd has no advantage.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Ten million cells at equal accuracy}
+\headline{gram is faster on the imaging panels; on the whole transcriptome only rsvd was run.}
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\includegraphics[width=\linewidth]{ec2_matched_10M.png}
+\end{column}
+\begin{column}{0.4\textwidth}\small
+\begin{itemize}
+  \item ABCA-4: gram 15.7 min, rsvd 37.8 min.
+  \item Xenium: gram 83 min on 8 workers, rsvd 111 min on 10.
+  \item Visium HD 8.1 h, MOSTA 9.1 h (rsvd, 16 iterations, 8 workers).
+  \item All four copy checks passed; rsvd agrees with gram to $\sin\theta_{20} \le 1.1 \times 10^{-5}$ where both were run.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The crossover}
+\headline{rsvd becomes the cheaper only above some 15,000--50,000 features, and only where it converges.}
+\begin{itemize}
+  \item At $F = 3{,}366$ (ABCA-4) gram is 2.4 times faster; at $F = 15{,}000$ (Xenium) 1.3 times in wall time and 1.7 times in worker-hours.
+  \item At $F = 52{,}000$--$61{,}000$ (whole-transcriptome crops) rsvd with 16 iterations used 2.6--4.3 times fewer core-seconds than gram, and 10--16 times less memory in the main process.
+  \item gram holds $8F^2$ bytes per worker: 21--29 GB on the whole transcriptome, so only 2--3 workers fit on this machine at 10M.
+  \item The earlier estimates of the crossover (about 6,000 genes, then 400--1,000) compared rsvd at its inaccurate defaults with an exact method. They are withdrawn.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The default method}
+\headline{gram, with dense blocks, should be the default.}
+\begin{enumerate}
+  \item It is exact, needs no tuning, and does not depend on the spectrum.
+  \item It is the faster on every imaging panel and on every dataset after selection of variable genes.
+  \item rsvd is for whole-transcriptome inputs with the AGF and no selection of genes ($F \gtrsim 30{,}000$), where gram's $F \times F$ matrix limits the workers.
+  \item There it should run with at least 16 iterations and oversample 40, and the iteration count should be checked against gram on a subset of the cells.
+  \item The present defaults of rsvd (4, 10) should be raised, or the method should estimate its own error.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Sizing}
+\headline{With the AGF, about 22, 46 and 92 million cells fit on 123, 256 and 512 GB.}
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+machine & largest $n$ & workers at that $n$: & rsvd, whole & gram, whole \\
+ & with AGF & imaging panels & transcriptome & transcriptome \\
+\midrule
+123 GB & 22M & 5--6 & 6 & 1 \\
+256 GB & 46M & 11--13 & 13--16 & 2--3 \\
+512 GB & 92M & 22--27 & 27--32 & 5--7 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\small Assumptions: build peak 5.0 GB per million cells (expression on disk); 58\% of it held during the passes; 5--8.5 GB per worker, plus $8F^2$ for gram; 10\% headroom. Without the AGF the limits are two to three times larger.
+\end{frame}
+
+\begin{frame}{Twenty million cells}
+\headline{At twenty million cells every copy still shows the same tissue.}
+\centering
+\includegraphics[height=0.74\textheight]{ec2_spatial_abca4_20M_all.png}
+\end{frame}
+
+\begin{frame}{Next steps}
+\headline{The remaining work is small, and mostly a matter of defaults.}
+\begin{itemize}
+  \item Make dense blocks the default for gram, or compute the coupling block with a dense matrix product.
+  \item Raise the defaults of rsvd, or give it an error estimate.
+  \item Hold the expression matrix in column blocks in the lazy operator, removing the Matrix package's limit of $2^{31}-1$ non-zeros.
+  \item Reduce the build peak of the neighbour weights (about 2.4 KB per cell of temporaries).
+  \item Refit the planner with the two constraints on memory.
+  \item Examine whether a change of $\lambda$ can be had by rescaling an unweighted $G$.
+\end{itemize}
+\end{frame}
+
+\end{document}

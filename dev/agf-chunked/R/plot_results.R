@@ -97,8 +97,8 @@ if (nrow(pb)) {
         scale_colour_manual(values = cols, name = NULL, drop = FALSE) +
         labs(x = "planner's predicted peak (GB)", y = "measured peak (GB)",
              shape = NULL, caption = "Solid: equal. Dashed: 25% above.") + th +
-        theme(legend.box = "vertical")
-    save(p, "planner_vs_measured.png", 7, 7)
+        theme(legend.box = "vertical") + guides(colour = guide_legend(nrow = 2))
+    save(p, "planner_vs_measured.png", 8, 7.5)
 }
 
 # 4. time split: neighbour search, statistics pass, the rest
