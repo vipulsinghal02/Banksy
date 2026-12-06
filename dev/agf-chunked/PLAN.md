@@ -583,6 +583,68 @@ Candidates, in order of expected value:
 - **Multiple λ in one sweep:** chunks are λ-independent; only the block weights
   change.
 
+### Phase 4b: splitting the feature dimension (added 2026-12-06)
+
+**Headlines**
+- **Chunking over features as well as cells is possible and exact.** Each
+  gene contributes its own three rows of Z (own, H0, H1). Each row depends
+  only on that gene's expression in the cell and its neighbours; the AGF's
+  modulus is per gene too. So Z can be built one block of genes at a time.
+- **For rsvd: don't.**
+  - It doubles the build cost per pass.
+  - It saves memory that a smaller cell chunk saves for free.
+  - rsvd's real problem is convergence (16–32 iterations on
+    whole-transcriptome data; see `results/summary-sparse-blocks.md`). Block
+    Krylov (above) addresses that; feature splitting doesn't.
+- **For gram: worth doing** on whole-transcriptome inputs. There each worker
+  holds the full F × F matrix G: 21–29 GB at F = 52–61k, so only 2–3
+  workers fit on 123 GB.
+  - Do option A first: one shared G, multi-threaded BLAS, and an OpenMP
+    chunk builder.
+  - Option B, tiles of G owned by different workers, is the alternative.
+
+**Details**
+
+*Why feature splitting doubles rsvd's build cost.* A pass computes
+Y = Z(ZᵀQ), with Q of size F × ℓ. For a cell chunk J, with Z_J its F × c
+columns of Z:
+1. W = Z_Jᵀ Q (c × ℓ). With feature blocks b, this is
+   W = Σ_b Z_{b,J}ᵀ Q_b, so every block must be seen before W is complete.
+2. Then Y_b += Z_{b,J} W needs every block again.
+3. So you either keep all blocks of the chunk in memory, which is all of
+   Z_J and defeats the purpose, or build each block twice.
+
+*Why a smaller cell chunk is the free alternative.*
+- Per-worker memory is dominated by about five dense F × c buffers.
+- Example: F = 60,000 and c = 2,000 give about 1 GB per buffer, so about
+  5 GB in all.
+- Halving c halves that, with no rebuilding.
+- Below about 500 cells per chunk, efficiency starts to drop: per-chunk
+  overhead, re-reading neighbours at chunk borders, smaller BLAS calls. But
+  F = 60,000 at c = 500 is only about 1.2 GB per worker.
+
+*Gram, option A (one shared G): try first.*
+- Run one process holding a single F × F matrix, using multi-threaded BLAS
+  (e.g. OpenBLAS with 16 threads).
+- Already measured on Xenium 1M with dense blocks: 8 workers × 1 thread
+  509 s, 4 × 4 563 s. So threads can replace workers for the multiply.
+- **The catch:** the chunk builder is single-threaded per process, so with
+  one process the build becomes the bottleneck. Option A therefore depends on
+  the "OpenMP inside a worker" item above.
+- Memory: F² × 8 bytes once (21–29 GB), plus chunk buffers.
+- **What to measure:** on a Visium HD or MOSTA crop scaled to about 1M
+  cells, compare one process with 16 BLAS and 16 OpenMP threads against
+  today's 2–3 workers. Report wall time and peak memory.
+
+*Gram, option B (tiled G): the alternative.*
+- Split the features into blocks 1…k. Tile (a, b) of G is
+  Σ_J Z_{a,J} Z_{b,J}ᵀ.
+- Each worker owns some tiles and holds about F² / workers instead of F².
+- **The cost:** a worker needs feature blocks a and b of every cell chunk,
+  so blocks are built several times across workers, which means more total
+  build work than option A.
+- The eigensolve still needs all of G in one process at the end (one copy).
+
 ## 6. Reporting back
 
 - Write `dev/agf-chunked/results/summary.md`:
