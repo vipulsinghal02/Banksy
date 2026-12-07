@@ -1,0 +1,12 @@
+optA_vhd_crop_x1_M1_c1_t1_k500.rds,optA_vhd_crop_x1_M1_c1_t2_k500.rds,3.332e-08
+optA_vhd_crop_x1_M1_c1_t1_k500.rds,optA_vhd_crop_x1_M1_c1_t4_k500.rds,2.980e-08
+optA_vhd_crop_x1_M1_c1_t1_k500.rds,optA_vhd_crop_x1_M1_c1_t8_k2000.rds,3.650e-08
+optA_vhd_crop_x1_M1_c1_t1_k500.rds,optA_vhd_crop_x1_M1_c1_t8_k500.rds,3.332e-08
+optA_vhd_crop_x1_M0_c1_t1_k500.rds,optA_vhd_crop_x1_M0_c1_t4_k500.rds,3.332e-08
+optA_vhd_crop_x1_M0_c1_t1_k500.rds,optA_vhd_crop_x1_M0_c1_t8_k500.rds,2.581e-08
+optA_vhd_crop_x1_M0_c1_t1_k500.rds,optA_vhd_crop_x1_M0_c2_t4_k500.rds,3.650e-08
+optA_mos_crop_x1_M1_c1_t1_k500.rds,optA_mos_crop_x1_M1_c1_t8_k500.rds,4.215e-08
+optA_mos_crop_x1_M0_c1_t1_k500.rds,optA_mos_crop_x1_M0_c1_t8_k500.rds,2.980e-08
+optA_abca4_x7_M1_c1_t1_k10000.rds,optA_abca4_x7_M1_c1_t2_k10000.rds,6.829e-08
+optA_abca4_x7_M1_c1_t1_k10000.rds,optA_abca4_x7_M1_c1_t4_k10000.rds,8.025e-08
+optA_abca4_x7_M1_c1_t1_k10000.rds,optA_abca4_x7_M1_c1_t8_k10000.rds,8.025e-08

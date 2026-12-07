@@ -1,4 +1,7 @@
 #include <Rcpp.h>
+#include <cmath>
+#include <vector>
+#include <algorithm>
 using namespace Rcpp;
 
 // Chunk builder kernel for the chunked AGF path (R/agf_chunked.R).
@@ -13,21 +16,106 @@ using namespace Rcpp;
 NumericMatrix agf_sparse_dense_product(IntegerVector xi, IntegerVector xp,
                                        NumericVector xx, int g,
                                        IntegerVector wi, IntegerVector wp,
-                                       NumericVector wx) {
+                                       NumericVector wx, int nthreads = 1,
+                                       bool absval = false) {
     const int m = wp.size() - 1;
     NumericMatrix P(g, m);
     const int* Xi = xi.begin();
     const int* Xp = xp.begin();
     const double* Xx = xx.begin();
+    const int* Wi = wi.begin();
+    const int* Wp = wp.begin();
+    const double* Wx = wx.begin();
+    double* Pm = P.begin();
+    // Each output column is written by one thread only, and summed in the
+    // same order whatever the thread count: results are bitwise identical.
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 16) num_threads(nthreads) if (nthreads > 1)
+#endif
     for (int j = 0; j < m; ++j) {
-        double* out = P.begin() + static_cast<R_xlen_t>(j) * g;
-        for (int t = wp[j]; t < wp[j + 1]; ++t) {
-            const int c = wi[t];
-            const double w = wx[t];
+        double* out = Pm + static_cast<R_xlen_t>(j) * g;
+        for (int t = Wp[j]; t < Wp[j + 1]; ++t) {
+            const int c = Wi[t];
+            const double w = Wx[t];
             for (int s = Xp[c]; s < Xp[c + 1]; ++s) out[Xi[s]] += w * Xx[s];
+        }
+        if (absval) for (int r = 0; r < g; ++r) out[r] = std::fabs(out[r]);
+    }
+    return P;
+}
+
+// The AGF block |X C| for one chunk: C = [Cre, Cim] (n x 2m, CSC), output
+// g x m with entries sqrt(re^2 + im^2). Same per-column ordering as above, so
+// the result equals the R expression sqrt(re * re + im * im) exactly.
+// [[Rcpp::export]]
+NumericMatrix agf_sparse_dense_modulus(IntegerVector xi, IntegerVector xp,
+                                       NumericVector xx, int g,
+                                       IntegerVector ci, IntegerVector cp,
+                                       NumericVector cx, int nthreads = 1) {
+    const int m = (cp.size() - 1) / 2;
+    NumericMatrix P(g, m);
+    const int* Xi = xi.begin();
+    const int* Xp = xp.begin();
+    const double* Xx = xx.begin();
+    const int* Ci = ci.begin();
+    const int* Cp = cp.begin();
+    const double* Cx = cx.begin();
+    double* Pm = P.begin();
+#ifdef _OPENMP
+    #pragma omp parallel num_threads(nthreads) if (nthreads > 1)
+#endif
+    {
+        std::vector<double> im(g);
+#ifdef _OPENMP
+        #pragma omp for schedule(dynamic, 16)
+#endif
+        for (int j = 0; j < m; ++j) {
+            double* re = Pm + static_cast<R_xlen_t>(j) * g;
+            std::fill(im.begin(), im.end(), 0.0);
+            for (int t = Cp[j]; t < Cp[j + 1]; ++t) {
+                const int c = Ci[t];
+                const double w = Cx[t];
+                for (int s = Xp[c]; s < Xp[c + 1]; ++s) re[Xi[s]] += w * Xx[s];
+            }
+            for (int t = Cp[m + j]; t < Cp[m + j + 1]; ++t) {
+                const int c = Ci[t];
+                const double w = Cx[t];
+                for (int s = Xp[c]; s < Xp[c + 1]; ++s) im[Xi[s]] += w * Xx[s];
+            }
+            for (int r = 0; r < g; ++r) re[r] = std::sqrt(re[r] * re[r] + im[r] * im[r]);
         }
     }
     return P;
+}
+
+// BLAS threads at run time, without linking to a particular BLAS: look up
+// OpenBLAS's (or BLIS's / MKL's) setter in the loaded libraries. Returns the
+// previous count, or -1 if no known setter is present (then nothing changes).
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
+// [[Rcpp::export]]
+int agf_blas_threads(int n) {
+#if !defined(_WIN32)
+    typedef void (*setter)(int);
+    typedef int (*getter)(void);
+    getter get = (getter) dlsym(RTLD_DEFAULT, "openblas_get_num_threads");
+    setter set = (setter) dlsym(RTLD_DEFAULT, "openblas_set_num_threads");
+    if (set == NULL) {
+        get = (getter) dlsym(RTLD_DEFAULT, "bli_thread_get_num_threads");
+        set = (setter) dlsym(RTLD_DEFAULT, "bli_thread_set_num_threads");
+    }
+    if (set == NULL) {
+        get = (getter) dlsym(RTLD_DEFAULT, "MKL_Get_Max_Threads");
+        set = (setter) dlsym(RTLD_DEFAULT, "MKL_Set_Num_Threads");
+    }
+    if (set == NULL) return -1;
+    int old = get ? get() : -1;
+    if (n > 0) set(n);
+    return old;
+#else
+    return -1;
+#endif
 }
 
 // ---------------------------------------------------------------------------

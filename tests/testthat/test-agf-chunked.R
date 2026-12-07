@@ -359,3 +359,52 @@ test_that("statistics merge does not overflow for large groups", {
     expect_true(is.finite(m$m2))
     expect_equal(m$m2, 8 + 4 * 400000 * 400000 / 800000)
 })
+
+test_that("threaded chunk kernels equal the serial ones bitwise", {
+    X <- as(counts(sparse_spe(both)), "CsparseMatrix")
+    set.seed(3)
+    W <- Matrix::rsparsematrix(ncol(X), 250, 0.01)
+    C <- Matrix::rsparsematrix(ncol(X), 500, 0.01)
+    for (nt in c(2L, 4L)) {
+        expect_identical(
+            agf_sparse_dense_product(X@i, X@p, X@x, nrow(X), W@i, W@p, W@x, 1L, TRUE),
+            agf_sparse_dense_product(X@i, X@p, X@x, nrow(X), W@i, W@p, W@x, nt, TRUE))
+        expect_identical(
+            agf_sparse_dense_modulus(X@i, X@p, X@x, nrow(X), C@i, C@p, C@x, 1L),
+            agf_sparse_dense_modulus(X@i, X@p, X@x, nrow(X), C@i, C@p, C@x, nt))
+    }
+    # the fused modulus equals the old two-step R computation exactly
+    P <- agf_sparse_dense_product(X@i, X@p, X@x, nrow(X), C@i, C@p, C@x, 1L, FALSE)
+    re <- P[, 1:250]; im <- P[, 251:500]
+    expect_identical(sqrt(re * re + im * im),
+                     agf_sparse_dense_modulus(X@i, X@p, X@x, nrow(X), C@i, C@p, C@x, 2L))
+})
+
+test_that("num_threads, alone and combined with num_cores, gives the same PCs", {
+    skip_on_os("windows")
+    sp <- sparse_spe(both)
+    for (method in c("gram", "rsvd")) {
+        run <- function(nc, nt) agf_pca(
+            sp, group = "sample", seed = 7, num_cores = nc,
+            agf_control = list(method = method, chunk_size = 300L,
+                               num_threads = nt))
+        e1 <- run(1L, 1L)
+        expect_lt(sin_theta(e1, run(1L, 2L), npcs), 1e-6)
+        # combined with workers: falls back to one thread per worker (OpenMP
+        # is not fork-safe), with a warning, and the same answer
+        expect_warning(e3 <- run(2L, 2L), "not fork-safe")
+        expect_lt(sin_theta(e1, e3, npcs), 1e-6)
+    }
+})
+
+test_that("build timings are reported per pass in a single process", {
+    r <- suppressMessages(runBanksyPCA(
+        sparse_spe(both), assay_name = "counts", use_agf = TRUE,
+        lambda = lambda, npcs = npcs, k_geom = k_geom, lazy = TRUE,
+        verbose = FALSE, group = "sample",
+        agf_control = list(method = "gram", chunk_size = 300L,
+                           num_threads = 2L)))
+    d <- metadata(r)$BANKSY_agf[[1]]
+    expect_true(all(c("stats", "gram", "embed") %in% names(d$build_timings)))
+    expect_true(all(d$build_timings <= d$timings[names(d$build_timings)] + 1e-6))
+})

@@ -11,8 +11,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // agf_sparse_dense_product
-NumericMatrix agf_sparse_dense_product(IntegerVector xi, IntegerVector xp, NumericVector xx, int g, IntegerVector wi, IntegerVector wp, NumericVector wx);
-RcppExport SEXP _Banksy_agf_sparse_dense_product(SEXP xiSEXP, SEXP xpSEXP, SEXP xxSEXP, SEXP gSEXP, SEXP wiSEXP, SEXP wpSEXP, SEXP wxSEXP) {
+NumericMatrix agf_sparse_dense_product(IntegerVector xi, IntegerVector xp, NumericVector xx, int g, IntegerVector wi, IntegerVector wp, NumericVector wx, int nthreads, bool absval);
+RcppExport SEXP _Banksy_agf_sparse_dense_product(SEXP xiSEXP, SEXP xpSEXP, SEXP xxSEXP, SEXP gSEXP, SEXP wiSEXP, SEXP wpSEXP, SEXP wxSEXP, SEXP nthreadsSEXP, SEXP absvalSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -23,7 +23,38 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< IntegerVector >::type wi(wiSEXP);
     Rcpp::traits::input_parameter< IntegerVector >::type wp(wpSEXP);
     Rcpp::traits::input_parameter< NumericVector >::type wx(wxSEXP);
-    rcpp_result_gen = Rcpp::wrap(agf_sparse_dense_product(xi, xp, xx, g, wi, wp, wx));
+    Rcpp::traits::input_parameter< int >::type nthreads(nthreadsSEXP);
+    Rcpp::traits::input_parameter< bool >::type absval(absvalSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_sparse_dense_product(xi, xp, xx, g, wi, wp, wx, nthreads, absval));
+    return rcpp_result_gen;
+END_RCPP
+}
+// agf_sparse_dense_modulus
+NumericMatrix agf_sparse_dense_modulus(IntegerVector xi, IntegerVector xp, NumericVector xx, int g, IntegerVector ci, IntegerVector cp, NumericVector cx, int nthreads);
+RcppExport SEXP _Banksy_agf_sparse_dense_modulus(SEXP xiSEXP, SEXP xpSEXP, SEXP xxSEXP, SEXP gSEXP, SEXP ciSEXP, SEXP cpSEXP, SEXP cxSEXP, SEXP nthreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type xi(xiSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type xp(xpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type xx(xxSEXP);
+    Rcpp::traits::input_parameter< int >::type g(gSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type ci(ciSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cp(cpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type cx(cxSEXP);
+    Rcpp::traits::input_parameter< int >::type nthreads(nthreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_sparse_dense_modulus(xi, xp, xx, g, ci, cp, cx, nthreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// agf_blas_threads
+int agf_blas_threads(int n);
+RcppExport SEXP _Banksy_agf_blas_threads(SEXP nSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_blas_threads(n));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -307,7 +338,9 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_Banksy_agf_sparse_dense_product", (DL_FUNC) &_Banksy_agf_sparse_dense_product, 7},
+    {"_Banksy_agf_sparse_dense_product", (DL_FUNC) &_Banksy_agf_sparse_dense_product, 9},
+    {"_Banksy_agf_sparse_dense_modulus", (DL_FUNC) &_Banksy_agf_sparse_dense_modulus, 8},
+    {"_Banksy_agf_blas_threads", (DL_FUNC) &_Banksy_agf_blas_threads, 1},
     {"_Banksy_agf_csc_rowstats", (DL_FUNC) &_Banksy_agf_csc_rowstats, 5},
     {"_Banksy_agf_gram_sparse_lower", (DL_FUNC) &_Banksy_agf_gram_sparse_lower, 4},
     {"_Banksy_agf_gram_cross_lower", (DL_FUNC) &_Banksy_agf_gram_cross_lower, 6},

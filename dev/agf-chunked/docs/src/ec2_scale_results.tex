@@ -4,6 +4,8 @@
 \usepackage{amsmath}
 \usepackage{graphicx}
 \usepackage{etoolbox}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta,decorations.pathreplacing}
 \AtBeginEnvironment{itemize}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
 \AtBeginEnvironment{enumerate}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
 
@@ -13,6 +15,22 @@
 \author{Vipul Singhal}
 
 \definecolor{cHead}{HTML}{23373B}
+\definecolor{cOwn}{HTML}{8FBBD9}
+\definecolor{cHzero}{HTML}{A8D5A2}
+\definecolor{cHone}{HTML}{F4B183}
+\definecolor{cZ}{HTML}{D9D9D9}
+\definecolor{cChunk}{HTML}{E15759}
+\definecolor{cQ}{HTML}{9C7FC9}
+\definecolor{cSmall}{HTML}{F2CF5B}
+\definecolor{cX}{HTML}{EDEDED}
+\tikzset{
+  blk/.style={draw=black!65, line width=0.5pt, inner sep=0pt, outer sep=0pt, font=\small},
+  dim/.style={font=\scriptsize, text=black!60},
+  flow/.style={-{Stealth[length=2mm]}, line width=0.7pt, black!60},
+  thr/.style={-{Stealth[length=1.5mm]}, line width=0.6pt, cChunk},
+}
+\newcommand{\mat}[7]{%
+  \node[blk, minimum width=#4cm, minimum height=#5cm, fill=#6] (#1) at (#2,#3) {#7};}
 \newcommand{\headline}[1]{%
   {\color{cHead}\textbf{#1}}\par\vspace{0.5mm}\hrule\vspace{1.5mm}}
 \graphicspath{{figures/}}
@@ -303,6 +321,220 @@ machine & largest $n$ & workers at that $n$: & rsvd, whole & gram, whole \\
   \item Reduce the build peak of the neighbour weights (about 2.4 KB per cell of temporaries).
   \item Refit the planner with the two constraints on memory.
   \item Examine whether a change of $\lambda$ can be had by rescaling an unweighted $G$.
+\end{itemize}
+\end{frame}
+
+\section{Splitting the work differently: Options A and B}
+
+\begin{frame}{The question}
+\headline{On whole-transcriptome panels the covariance method is limited by memory, not by arithmetic.}
+\begin{itemize}
+  \item gram keeps one $F \times F$ matrix $G$ in every worker process.
+  \item With the AGF and 17,000--20,000 genes, $F = 52{,}000$--$61{,}000$, and one $G$ takes $8F^2$ bytes: 21--29 GB.
+  \item On a machine of 123 GB, after the main process, only two or three workers fit; twelve cores stand idle.
+  \item Two ways out are considered. \textbf{Option A}: one process, one $G$, many threads. \textbf{Option B}: $G$ cut into tiles, one tile per worker.
+  \item The following slides describe both, one step at a time, and the three choices that Option A required.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Today: workers, each with its own $G$}
+\headline{Each worker builds its own chunks and adds them into its own copy of $G$.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % chunks
+  \foreach \i/\c in {0/1,1/2,2/3,3/4,4/5,5/6,6/7,7/8} {
+    \node[blk, fill=cX, minimum width=0.6cm, minimum height=0.45cm] (c\c) at (\i*0.7,3.2) {\scriptsize $J_{\c}$};
+  }
+  \node[dim, left=3pt] at (c1.west) {chunks of cells};
+  % workers
+  \foreach \w/\x in {1/0.35,2/2.15,3/3.95,4/5.75} {
+    \node[blk, fill=cZ, minimum width=1.5cm, minimum height=0.5cm] (w\w) at (\x,1.9) {\scriptsize worker \w};
+    \mat{G\w}{\x}{0.6}{1.1}{1.1}{cHone}{$G_{\w}$}
+    \draw[flow] (w\w) -- (G\w);
+  }
+  \draw[flow] (c1.south) -- (w1.north); \draw[flow] (c5.south) -- (w1.north);
+  \draw[flow] (c2.south) -- (w2.north); \draw[flow] (c6.south) -- (w2.north);
+  \draw[flow] (c3.south) -- (w3.north); \draw[flow] (c7.south) -- (w3.north);
+  \draw[flow] (c4.south) -- (w4.north); \draw[flow] (c8.south) -- (w4.north);
+  \mat{G}{9.6}{0.6}{1.4}{1.4}{cHone}{$G$}
+  \draw[flow] (G4.east) -- node[dim, below] {sum at the end} (G.west);
+\end{tikzpicture}
+\end{center}
+\begin{enumerate}
+  \item The cells are cut into chunks $J_1, J_2, \dots$; the chunks are dealt out to the workers.
+  \item A worker rebuilds the columns $Z_J$ of each of its chunks and adds $Z_J Z_J^{\top}$ into its own $G_k$.
+  \item At the end the main process adds the $G_k$: $G = \sum_k G_k = Z Z^{\top}$.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Why the workers run out of room}
+\headline{Every worker holds a whole $G$, so the memory grows with the number of workers.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \draw[line width=0.8pt, black!60] (0,0) rectangle (11,2.6);
+  \node[dim, anchor=north west] at (0,2.6) {one machine, 123 GB};
+  \node[blk, fill=cX, minimum width=2.2cm, minimum height=1.6cm] at (1.4,1.1) {\scriptsize main, 30 GB};
+  \foreach \k/\x in {1/3.6,2/5.8,3/8.0} {
+    \node[blk, fill=cHone, minimum width=2.0cm, minimum height=1.6cm] at (\x,1.1) {\scriptsize $G_{\k}$: 29 GB};
+  }
+  \node[blk, dashed, fill=white, minimum width=0.7cm, minimum height=1.6cm] at (9.9,1.1) {\scriptsize ?};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item MOSTA with the AGF: $F = 60{,}627$, so $8F^2 = 29$ GB for each $G$.
+  \item Main process about 30 GB during the passes at ten million cells; three copies of $G$ take 88 GB more; a fourth does not fit.
+  \item So three of sixteen cores work. The arithmetic is not the limit; the copies of $G$ are.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Option A: one process, one $G$, many threads}
+\headline{Threads share one $G$; the memory no longer grows with the parallelism.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[blk, fill=cX, minimum width=0.7cm, minimum height=0.45cm] (J) at (0,1.6) {\scriptsize $J$};
+  \node[dim, above=2pt] at (J.north) {one chunk};
+  \mat{Z}{3.0}{1.6}{2.4}{1.2}{cZ}{}
+  \foreach \t in {0,...,7} { \fill[cChunk!60] ($(Z.south west)+(\t*0.3,0)$) rectangle ++(0.3,1.2); \draw[black!40] ($(Z.south west)+(\t*0.3,0)$) -- ++(0,1.2); }
+  \node[dim, above=2pt] at (Z.north) {$Z_J$: one column per cell};
+  \node[dim, below=2pt] at (Z.south) {8 threads build the columns};
+  \draw[flow] (J) -- (Z);
+  \mat{G}{7.2}{1.6}{2.0}{2.0}{cHone}{$G$}
+  \node[dim, above=2pt] at (G.north) {the only $G$};
+  \draw[flow] (Z.east) -- node[dim, above] {$G \mathrel{+}= Z_J Z_J^{\top}$} node[dim, below] {threaded BLAS} (G.west);
+\end{tikzpicture}
+\end{center}
+\begin{enumerate}
+  \item The chunks are taken one after another by a single process.
+  \item Inside it, $T$ threads build the columns of $Z_J$ at the same time (OpenMP).
+  \item Then $T$ threads of the BLAS library add $Z_J Z_J^{\top}$ into the one $G$.
+  \item Memory: one $G$ whatever $T$ is. Time: the multiply is divided among the threads; how much of the build is, is measured at the end of this section.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Design question 1: how the user asks for it}
+\headline{A new option, \texttt{num\_threads}, on the existing covariance method.}
+\begin{itemize}
+  \item \texttt{agf\_control = list(method = "gram", num\_threads = 16)}.
+  \item The default is \texttt{num\_threads = 1}: nothing changes for anyone who does not ask.
+  \item No new method name. The answer does not depend on the number of threads (next slides), so there is nothing new for the user to choose between.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Design question 2: threads and workers together}
+\headline{The two are multiplied: \texttt{num\_cores} workers, each with \texttt{num\_threads} threads.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[dim] at (2.4,3.0) {4 workers $\times$ 4 threads};
+  \foreach \k/\x in {1/0,2/1.6,3/3.2,4/4.8} {
+    \node[blk, fill=cZ, minimum width=1.3cm, minimum height=0.4cm] (w\k) at (\x,2.4) {\scriptsize worker \k};
+    \mat{g\k}{\x}{1.4}{0.8}{0.8}{cHone}{\scriptsize $G_{\k}$}
+    \foreach \t in {-0.45,-0.15,0.15,0.45} { \draw[thr] ($(w\k.south)+(\t,0)$) -- ++(0,-0.5); }
+  }
+  \node[dim] at (2.4,0.55) {small $G$: four copies are cheap};
+  \node[dim] at (9.5,3.0) {1 worker $\times$ 16 threads};
+  \node[blk, fill=cZ, minimum width=3.0cm, minimum height=0.4cm] (w) at (9.5,2.4) {\scriptsize one process};
+  \mat{G}{9.5}{1.25}{1.5}{1.1}{cHone}{$G$}
+  \foreach \t in {-1.35,-1.17,...,1.4} { \draw[thr] ($(w.south)+(\t,0)$) -- ++(0,-0.3); }
+  \node[dim] at (9.5,0.4) {huge $G$: one copy only};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item Workers parallelise everything, R code included; threads only the kernels. Small $G$ (0.1--1.8 GB): many workers, one thread each. Huge $G$ (whole transcriptome): one worker, sixteen threads.
+  \item In practice, threads inside forked workers deadlock (the OpenMP runtime does not survive a fork). Until the workers are made without fork, threads are switched off, with a warning, when workers are used.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Design question 3: where the threads work}
+\headline{Inside today's chunk builder, one column per thread at a time, so the result is the same to the last bit.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \j/\c in {0/cOwn,1/cHzero,2/cHone,3/cSmall,4/cOwn,5/cHzero,6/cHone,7/cSmall,8/cOwn,9/cHzero} {
+    \fill[\c] (\j*0.55,0) rectangle ++(0.5,1.6);
+    \node[font=\tiny] at (\j*0.55+0.25,-0.2) {\pgfmathparse{int(\j+1)}\pgfmathresult};
+  }
+  \node[dim, anchor=west] at (5.7,1.3) {colour = the thread that writes the column};
+  \node[dim, anchor=west] at (5.7,0.8) {column $j$: $\sum_{i \in \text{nbrs}(j)} w_{ij}\, x_i$, summed in a fixed order};
+  \node[dim, anchor=west] at (5.7,0.3) {no two threads write the same column};
+\end{tikzpicture}
+\end{center}
+\begin{enumerate}
+  \item Column $j$ of a chunk depends only on cell $j$ and its neighbours.
+  \item So the columns can be computed at the same time, each by one thread, with no locks.
+  \item Each column is summed in the same order whatever the number of threads; the built chunk is therefore identical, bit for bit.
+  \item The AGF modulus $\sqrt{\mathrm{re}^2 + \mathrm{im}^2}$ is computed in the same loop, which removes two passes over the chunk in R.
+  \item Only the BLAS multiply may round differently with more threads; the components then agree to rounding ($\sin\theta \approx 10^{-8}$).
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Option B: $G$ cut into tiles}
+\headline{Each worker owns one tile of $G$ and builds only the rows of $Z$ that its tile needs.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \a in {0,1,2} { \foreach \b in {0,1,2} {
+    \pgfmathtruncatemacro{\low}{\b <= \a ? 1 : 0}
+    \ifnum\low=1 \fill[cHone] (\b*0.9, 2.7-\a*0.9) rectangle ++(0.85,-0.85);
+    \else \fill[cX] (\b*0.9, 2.7-\a*0.9) rectangle ++(0.85,-0.85); \fi
+  } }
+  \node[font=\scriptsize] at (0.42,2.27) {1};
+  \node[font=\scriptsize] at (0.42,1.37) {2}; \node[font=\scriptsize] at (1.32,1.37) {3};
+  \node[font=\scriptsize] at (0.42,0.47) {4}; \node[font=\scriptsize] at (1.32,0.47) {5}; \node[font=\scriptsize] at (2.22,0.47) {6};
+  \node[dim, above] at (1.35,2.75) {$G$ in $3 \times 3$ tiles; the lower six suffice};
+  \node[dim, anchor=west] at (3.3,2.3) {feature blocks $a, b = 1, 2, 3$ (a third of the rows each)};
+  \node[dim, anchor=west] at (3.3,1.8) {worker for tile $(a,b)$ builds rows $a$ and $b$ of $Z_J$};
+  \node[dim, anchor=west] at (3.3,1.3) {and adds $Z_{a,J} Z_{b,J}^{\top}$ into its tile};
+  \node[dim, anchor=west] at (3.3,0.8) {memory per worker: one tile, $(F/3)^2$ entries};
+\end{tikzpicture}
+\end{center}
+\begin{enumerate}
+  \item Cut the $F$ features into $p$ blocks. $G$ falls into $p \times p$ tiles; by symmetry only the $p(p+1)/2$ tiles on and below the diagonal are needed.
+  \item One worker per tile. It holds $8(F/p)^2$ bytes, a $p^2$-th of $G$.
+  \item For every chunk it builds the two feature blocks its tile touches and multiplies them.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{The price of Option B}
+\headline{Option B saves memory but repeats the building: about $p$ builds of every chunk instead of one.}
+\begin{itemize}
+  \item A feature block $a$ appears in $p$ tiles (row $a$ and column $a$), so it is built $p$ times per chunk, once by each worker that needs it.
+  \item Summed over the tiles: $p$ blocks for the diagonal plus $2 \cdot p(p-1)/2$ for the rest, each of size $F/p$; that is $p$ whole builds.
+  \item On imaging panels building is a large share of the time (ABCA-4: about 40\%); with $p = 3$ that work triples.
+  \item Option A costs nothing extra: each chunk is built once. It is therefore tried first; Option B is kept for a $G$ too large for one machine.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Why the iterative method is not split by features}
+\headline{For rsvd, splitting the features would build every chunk twice per pass, for no gain.}
+\begin{enumerate}
+  \item One pass computes $Y = Z (Z^{\top} Q)$, chunk by chunk.
+  \item First $W = Z_J^{\top} Q$: every feature block of $Z_J$ is needed, since $W$ sums over all features.
+  \item Then $Y_b \mathrel{+}= Z_{b,J} W$ for every block $b$: every block is needed again.
+  \item With the features split, each block must be built twice, or kept, which is the memory one wished to save.
+  \item The memory of an rsvd worker is a few chunk-sized matrices; a smaller chunk saves the same at no cost.
+  \item The iterative method's real difficulty is convergence on flat spectra, not memory.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Option A, measured on four cores}
+\headline{Option A gives one $G$ and exact results; on whole-transcriptome panels the multiply dominates.}
+\begin{center}\small
+\begin{tabular}{lrrrr}
+\toprule
+20k-cell crop, gram, one process & threads & build (s) & multiply (s) & total (s) \\
+\midrule
+Visium HD, with AGF & 1 & 57 & 1{,}372 & 1{,}522 \\
+ & 8 & 46 & 1{,}367 & 1{,}507 \\
+MOSTA, with AGF & 1 & 69 & 1{,}918 & 2{,}101 \\
+ & 8 & 55 & 1{,}877 & 2{,}035 \\
+ABCA-4, 1.1M cells & 1 & 496 & 274 & 1{,}198 \\
+ & 8 & 402 & 270 & 1{,}096 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item Machine: 4 physical cores (8 hyperthreads), AVX2. ``1 thread'' leaves the BLAS at its default of 8. All thread counts give the same embedding ($\sin\theta \le 8 \times 10^{-8}$).
+  \item The multiply stops improving at 4 threads; the builder kernels gain only 1.2 times, because most of the build is R code around them.
+  \item Memory: one $G$ (24--32 GB) whatever the threads; two forked workers took 56 GB where one process took 12 GB.
+  \item Next: the whole chunk build in one C++ function; then the measurement on 16 cores.
 \end{itemize}
 \end{frame}
 

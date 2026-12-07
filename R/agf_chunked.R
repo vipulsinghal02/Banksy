@@ -38,6 +38,10 @@
          chunk_size = NULL,     # cells per chunk; NULL derives from memory
          mem_per_worker_gb = 2, # target memory per worker for chunk buffers
          num_cores = 1L,        # parallel workers over chunks (fork, unix)
+         num_threads = 1L,      # threads inside each worker: the chunk
+                                # builder (OpenMP) and BLAS. Combines with
+                                # num_cores: num_cores x num_threads cores in
+                                # all; each worker holds one gram matrix
          knn_cores = NULL,      # workers for the per-group neighbour search;
                                 # NULL: all cores (its memory is small)
          sparse = NULL,         # keep sparse blocks sparse: NULL (decide from
@@ -54,6 +58,18 @@
         stop('unknown agf_control entries: ', paste(unknown, collapse = ', '))
     ctrl[names(agf_control)] <- agf_control
     ctrl$method <- match.arg(ctrl$method, c("rsvd", "gram"))
+    ctrl$num_threads <- max(1L, as.integer(ctrl$num_threads))
+    # Threads inside forked workers can deadlock: libgomp (OpenMP) is not
+    # fork-safe once the main process has run a parallel region, and the
+    # same holds for a started BLAS thread pool. Until the workers are made
+    # fork-free (e.g. PSOCK or callr), threads are used only without workers.
+    if (ctrl$num_cores > 1L && ctrl$num_threads > 1L) {
+        warning('agf_control: num_threads > 1 with num_cores > 1 is not ',
+                'supported yet (OpenMP is not fork-safe); using ',
+                'num_threads = 1 in each of the ', ctrl$num_cores,
+                ' workers', call. = FALSE)
+        ctrl$num_threads <- 1L
+    }
     if (.Platform$OS.type != "unix" && ctrl$num_cores > 1L) {
         warning('agf_control$num_cores > 1 needs fork (unix); using 1')
         ctrl$num_cores <- 1L
@@ -256,7 +272,7 @@
         # In-memory sparse X: scatter-add each neighbour's nonzeros straight
         # into a dense result (C++). Work scales with nnz, not with g.
         P <- agf_sparse_dense_product(X@i, X@p, X@x, nrow(X),
-                                      W@i, W@p, W@x)
+                                      W@i, W@p, W@x, 1L, FALSE)
         own <- as.matrix(X[, J, drop = FALSE])
     } else {
         # Other backends (base matrix, BPCells, DelayedArray): realize the
@@ -302,7 +318,7 @@
 # from S and H directly, with the centring as rank-one corrections, so the
 # sparse rows are never densified: their cost scales with nnz, not n_genes.
 
-.agfBlocks <- function(X, mats, J, s) {
+.agfBlocks <- function(X, mats, J, s, nt = 1L) {
     g <- nrow(X)
     nj <- length(J)
     agf <- !is.null(mats$Cre)
@@ -328,14 +344,12 @@
         H0 <- Xs %*% W0
         H0@x <- abs(H0@x)      # as computeHarmonics; a no-op for X >= 0
     } else {
-        dense$h0 <- abs(agf_sparse_dense_product(Xs@i, Xs@p, Xs@x, g,
-                                                 W0@i, W0@p, W0@x))
+        dense$h0 <- agf_sparse_dense_product(Xs@i, Xs@p, Xs@x, g,
+                                             W0@i, W0@p, W0@x, nt, TRUE)
     }
     if (agf) {
-        P <- agf_sparse_dense_product(Xs@i, Xs@p, Xs@x, g, C@i, C@p, C@x)
-        re <- P[, seq_len(nj), drop = FALSE]
-        im <- P[, nj + seq_len(nj), drop = FALSE]
-        dense$h1 <- sqrt(re * re + im * im)
+        dense$h1 <- agf_sparse_dense_modulus(Xs@i, Xs@p, Xs@x, g,
+                                             C@i, C@p, C@x, nt)
     }
     S <- if (s == 0L) NULL else if (s == g) own else rbind(own, H0)
     if (!is.null(S)) dimnames(S) <- NULL
@@ -477,9 +491,16 @@
 # out-of-memory kill of the main process leaves no orphans. Returns the
 # workers' results, finished by finish(), as a list; merge them with merge().
 .agfReduceChunks <- function(chunks, init, step, num_cores = 1L,
-                             finish = identity, merge = NULL) {
+                             finish = identity, merge = NULL,
+                             num_threads = 1L) {
     master <- Sys.getpid()
     run <- function(ts, forked) {
+        # BLAS threads for this process (a forked worker sets its own after
+        # the fork, so the main process's BLAS pool is never used across it)
+        if (num_threads > 1L) {
+            old <- agf_blas_threads(num_threads)
+            if (!forked && old > 0L) on.exit(agf_blas_threads(old), add = TRUE)
+        }
         acc <- init()
         for (t in ts) {
             if (forked && !isTRUE(tools::pskill(master, 0L)))
@@ -632,12 +653,17 @@
     # start product Z Z^T (.) follows for every lambda without another pass
     merge_start <- ctrl$method == "rsvd" && n_stat_groups == 1L
     P <- if (merge_start) .agfStartBlock(F, ell, seed) else NULL
+    nt <- ctrl$num_threads
+    tm <- new.env()
+    tm$build <- 0
     t0 <- proc.time()[["elapsed"]]
     acc <- .agfReduceChunks(chunks,
         init = function() list(st = vector('list', n_stat_groups),
                                T = if (merge_start) matrix(0, F, ell)),
         step = function(acc, J, t) {
-            b <- .agfBlocks(X, mats, J, s_rows)
+            tb <- proc.time()[["elapsed"]]
+            b <- .agfBlocks(X, mats, J, s_rows, nt)
+            tm$build <- tm$build + proc.time()[["elapsed"]] - tb
             gj <- if (is.null(stat_group)) rep(1L, length(J)) else stat_group[J]
             for (g in unique(gj))
                 acc$st[[g]] <- .agfStatsMerge(
@@ -649,8 +675,10 @@
         merge = function(a, b) {
             if (merge_start) agf_add_inplace(a$T, b$T)
             list(st = Map(.agfStatsMerge, a$st, b$st), T = a$T)
-        })
+        }, num_threads = nt)
     t_stats <- proc.time()[["elapsed"]] - t0
+    # Build time is only seen in the main process (not in forked workers)
+    t_stats_build <- if (ctrl$num_cores <= 1L) tm$build else NA_real_
     if (verbose) message(sprintf('  pass 1 (statistics%s): %.1fs',
                                  if (merge_start) ' + start' else '', t_stats))
 
@@ -672,6 +700,7 @@
          cell_group = stat_group, n_genes = n_genes, n_cells = n_cells,
          M = M, F = F, ell = ell, seed = seed, scale = scale,
          T = acc$T, P = P, n_total = n_cells, t_stats = t_stats,
+         t_stats_build = t_stats_build,
          s = s_rows, n_group = vapply(st, `[[`, numeric(1), 'n'),
          gene_names = rownames(X), cell_names = colnames(X))
 }
@@ -698,8 +727,24 @@
     sc <- .agfScaling(prep, lambda)
     X <- prep$X; mats <- prep$mats; chunks <- prep$chunks
     F <- prep$F; s_rows <- prep$s
-    blocks <- function(J) .agfBlocks(X, mats, J, s_rows)
+    nt <- ctrl$num_threads
     nc <- ctrl$num_cores
+    # Time spent building chunks, per pass (main process only: forked
+    # workers' clocks are not returned, so with num_cores > 1 it is NA)
+    tm <- new.env()
+    tm$build <- 0
+    blocks <- function(J) {
+        tb <- proc.time()[["elapsed"]]
+        b <- .agfBlocks(X, mats, J, s_rows, nt)
+        tm$build <- tm$build + proc.time()[["elapsed"]] - tb
+        b
+    }
+    built <- function() {
+        v <- if (nc <= 1L) tm$build else NA_real_
+        tm$build <- 0
+        v
+    }
+    build_t <- c(stats = prep$t_stats_build)
     # Total variance of Z, from the statistics (for diagnostics)
     total_ss <- sum(sc$d^2 * prep$m2)
     timings <- c(stats = prep$t_stats)
@@ -709,7 +754,7 @@
         step = function(Y, J, t) {
             .agfChunkProd(blocks(J), J, sc, s_rows, Q, Y)
             Y
-        }, num_cores = nc,
+        }, num_cores = nc, num_threads = nt,
         merge = function(a, b) { agf_add_inplace(a, b); a })
     # One pass of the rows Z_J^T Q of every chunk, with their Gram matrix
     project <- function(Q) .agfReduceChunks(chunks,
@@ -719,7 +764,7 @@
             C <- .agfChunkProd(blocks(J), J, sc, s_rows, Q)
             list(G = acc$G + crossprod(C), C = c(acc$C, list(C)),
                  J = c(acc$J, list(J)))
-        }, num_cores = nc,
+        }, num_cores = nc, num_threads = nt,
         merge = function(a, b) list(G = a$G + b$G, C = c(a$C, b$C),
                                     J = c(a$J, b$J)))
     assemble <- function(fin, R) {
@@ -735,7 +780,9 @@
             step = function(G, J, t) {
                 .agfChunkGram(G, blocks(J), J, sc, s_rows)
                 G
-            }, num_cores = nc, finish = .agfGramToFile), F)
+            }, num_cores = nc, num_threads = nt,
+            finish = .agfGramToFile), F)
+        build_t["gram"] <- built()
         .agfGramFinish(G, sc, prep$n_group)
         eg <- .agfTopEigen(G, npcs)
         rm(G)
@@ -747,11 +794,12 @@
         t0 <- proc.time()[["elapsed"]]
         emb <- assemble(project(V), diag(npcs))
         timings["embed"] <- proc.time()[["elapsed"]] - t0
+        build_t["embed"] <- built()
         if (verbose) message(sprintf('  pass 3 (embeddings): %.1fs',
                                      timings[["embed"]]))
         diagnostics <- list(method = "gram", passes = 3L,
                             captured = sum(d^2) / total_ss,
-                            timings = timings)
+                            timings = timings, build_timings = build_t)
         return(.agfResult(prep, emb, V, d, diagnostics))
     }
 
@@ -767,6 +815,7 @@
         Y <- power(.agfOrth(.agfStartBlock(prep$F, prep$ell, prep$seed)))
         passes <- 2L
         timings["start"] <- proc.time()[["elapsed"]] - t0
+        build_t["start"] <- built()
         if (verbose) message(sprintf('  pass 2 (start): %.1fs',
                                      timings[["start"]]))
     }
@@ -782,6 +831,7 @@
         Y <- power(Q)
         passes <- passes + 1L
         timings[paste0("power", it)] <- proc.time()[["elapsed"]] - t0
+        build_t[paste0("power", it)] <- built()
         captured[it] <- .agfCaptured(Q, Y, npcs) / total_ss
         gain[it] <- if (it > 1L)
             (captured[it] - captured[it - 1L]) / captured[it] else NA_real_
@@ -799,6 +849,7 @@
     fin <- project(Q)
     passes <- passes + 1L
     timings["final"] <- proc.time()[["elapsed"]] - t0
+    build_t["final"] <- built()
     eg <- eigen(fin$G, symmetric = TRUE)
     Ut <- eg$vectors[, seq_len(npcs), drop = FALSE]
     d <- sqrt(pmax(eg$values[seq_len(npcs)], 0))
@@ -810,7 +861,7 @@
                         ell = prep$ell, captured_trace = captured,
                         gain_trace = gain, captured = sum(d^2) / total_ss,
                         sv_ritz = sqrt(pmax(eg$values, 0)),
-                        timings = timings)
+                        timings = timings, build_timings = build_t)
     .agfResult(prep, emb, Q %*% Ut, d, diagnostics)
 }
 
