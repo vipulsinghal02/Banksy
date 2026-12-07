@@ -149,3 +149,41 @@ an OpenMP runtime that is fork-safe.
 3. Fork-free workers, so that workers and threads can be combined.
 4. Measure on the r8a.4xlarge: 1 process × 16 threads on the
    whole-transcriptome crops and at 10M cells.
+
+## Addendum: the r8a.4xlarge (16 cores, AVX-512), 7 December 2026
+
+Data: `r8a_bench.csv`, `r8a_mem.csv`, `r8a_equality.txt`; queue
+`~/runs/run_r8a.sh`. All gram embeddings agree across thread counts and
+chunk sizes to sin θ ≤ 5.2e-8.
+
+**Note on the "1 thread" rows:** `num_threads = 1` does not touch BLAS, so
+OpenBLAS ran at its default (all 16 cores). Those rows are "serial builder,
+16-thread multiply", not a serial run.
+
+**Headlines**
+- **The OpenMP builder barely matters; BLAS threads do.** Visium HD crop
+  with the AGF, one process: 16 threads 154 s, "1 thread" (16 BLAS) 160 s,
+  8 threads 181 s, 4 threads 239 s. The covariance pass falls from 189 s
+  (4 BLAS threads) to 104 s (16).
+- **The largest remaining serial piece is the row statistics in R:** the
+  statistics pass is 38 s, of which 6 s is building. That is a quarter of
+  the total; computing the statistics in C++ would bring gram to about
+  120 s.
+- **On the whole-transcriptome crops, with the AGF, on the full machine:**
+
+  | crop | gram, 1 process × 16 threads | rsvd 16 it, 16 workers | rsvd 32 it, 16 workers |
+  |---|---|---|---|
+  | Visium HD | 154 s, 23 GB total | **109 s**, 36 GB | 200 s, 35 GB |
+  | MOSTA | 195 s, 32 GB | **131 s**, 38 GB | 229 s, 43 GB |
+
+  gram is 1.4–1.5× slower than rsvd at 16 iterations (overlap 0.98) and
+  1.2–1.3× faster than rsvd at 32 (agreement 5e-4), and is exact. One G per
+  process makes it fit at 10M (about 50 GB main + 21–29 GB G).
+- **At small F, workers still win:** ABCA-4 1.1M (F = 3,366): one process
+  × 16 threads 231 s, 16 forked workers 66 s. The build there is R-level
+  work that threads cannot share. Fork-free workers combined with threads
+  remain the next step.
+- **Larger chunks (2,000 cells) do not help** (153 s against 154 s).
+- **To fix:** forked workers with `num_threads = 1` inherit OpenBLAS's
+  default thread count, so 16 workers can start 16 BLAS threads each. Set
+  BLAS to `num_threads` in every forked worker, not only when it is above 1.
