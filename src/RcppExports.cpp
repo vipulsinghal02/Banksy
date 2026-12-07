@@ -147,6 +147,59 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// agf_build_dense
+NumericMatrix agf_build_dense(IntegerVector xi, IntegerVector xp, NumericVector xx, int g, IntegerVector J, IntegerVector w0i, IntegerVector w0p, NumericVector w0x, IntegerVector cri, IntegerVector crp, NumericVector crx, IntegerVector cii, IntegerVector cip, NumericVector cix, bool agf, int nthreads);
+RcppExport SEXP _Banksy_agf_build_dense(SEXP xiSEXP, SEXP xpSEXP, SEXP xxSEXP, SEXP gSEXP, SEXP JSEXP, SEXP w0iSEXP, SEXP w0pSEXP, SEXP w0xSEXP, SEXP criSEXP, SEXP crpSEXP, SEXP crxSEXP, SEXP ciiSEXP, SEXP cipSEXP, SEXP cixSEXP, SEXP agfSEXP, SEXP nthreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type xi(xiSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type xp(xpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type xx(xxSEXP);
+    Rcpp::traits::input_parameter< int >::type g(gSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type J(JSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type w0i(w0iSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type w0p(w0pSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type w0x(w0xSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cri(criSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type crp(crpSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type crx(crxSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cii(ciiSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cip(cipSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type cix(cixSEXP);
+    Rcpp::traits::input_parameter< bool >::type agf(agfSEXP);
+    Rcpp::traits::input_parameter< int >::type nthreads(nthreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_build_dense(xi, xp, xx, g, J, w0i, w0p, w0x, cri, crp, crx, cii, cip, cix, agf, nthreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// agf_dense_rowstats
+List agf_dense_rowstats(NumericMatrix H, IntegerVector cols, int nthreads);
+RcppExport SEXP _Banksy_agf_dense_rowstats(SEXP HSEXP, SEXP colsSEXP, SEXP nthreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type H(HSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cols(colsSEXP);
+    Rcpp::traits::input_parameter< int >::type nthreads(nthreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_dense_rowstats(H, cols, nthreads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// agf_scale_cols_by_group
+NumericMatrix agf_scale_cols_by_group(NumericMatrix H, NumericMatrix d, IntegerVector grp, int nthreads);
+RcppExport SEXP _Banksy_agf_scale_cols_by_group(SEXP HSEXP, SEXP dSEXP, SEXP grpSEXP, SEXP nthreadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type H(HSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type d(dSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type grp(grpSEXP);
+    Rcpp::traits::input_parameter< int >::type nthreads(nthreadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(agf_scale_cols_by_group(H, d, grp, nthreads));
+    return rcpp_result_gen;
+END_RCPP
+}
 // banksy_forward_cpp
 NumericMatrix banksy_forward_cpp(List gcm_i_list, List gcm_p_list, List gcm_x_list, int gcm_nrow, int n_cells, List W_i_list, List W_p_list, List W_x_list, IntegerVector W_ncol_vec, List group_idx_list, NumericMatrix x, bool split_scale, NumericMatrix mu_own_mat, NumericMatrix sd_own_mat, NumericMatrix mu_h0_mat, NumericMatrix sd_h0_mat, NumericVector lam, Nullable<LogicalVector> valid_own_, Nullable<LogicalVector> valid_h0_);
 RcppExport SEXP _Banksy_banksy_forward_cpp(SEXP gcm_i_listSEXP, SEXP gcm_p_listSEXP, SEXP gcm_x_listSEXP, SEXP gcm_nrowSEXP, SEXP n_cellsSEXP, SEXP W_i_listSEXP, SEXP W_p_listSEXP, SEXP W_x_listSEXP, SEXP W_ncol_vecSEXP, SEXP group_idx_listSEXP, SEXP xSEXP, SEXP split_scaleSEXP, SEXP mu_own_matSEXP, SEXP sd_own_matSEXP, SEXP mu_h0_matSEXP, SEXP sd_h0_matSEXP, SEXP lamSEXP, SEXP valid_own_SEXP, SEXP valid_h0_SEXP) {
@@ -348,6 +401,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_Banksy_agf_symmetrize_lower", (DL_FUNC) &_Banksy_agf_symmetrize_lower, 1},
     {"_Banksy_agf_syrk_lower", (DL_FUNC) &_Banksy_agf_syrk_lower, 4},
     {"_Banksy_agf_add_cols_inplace", (DL_FUNC) &_Banksy_agf_add_cols_inplace, 3},
+    {"_Banksy_agf_build_dense", (DL_FUNC) &_Banksy_agf_build_dense, 16},
+    {"_Banksy_agf_dense_rowstats", (DL_FUNC) &_Banksy_agf_dense_rowstats, 3},
+    {"_Banksy_agf_scale_cols_by_group", (DL_FUNC) &_Banksy_agf_scale_cols_by_group, 4},
     {"_Banksy_banksy_forward_cpp", (DL_FUNC) &_Banksy_banksy_forward_cpp, 19},
     {"_Banksy_banksy_adjoint_cpp", (DL_FUNC) &_Banksy_banksy_adjoint_cpp, 20},
     {"_Banksy_h0_group_stats_cpp", (DL_FUNC) &_Banksy_h0_group_stats_cpp, 8},

@@ -41,6 +41,18 @@ agf_add_cols_inplace <- function(G, B, c0) {
     invisible(.Call(`_Banksy_agf_add_cols_inplace`, G, B, c0))
 }
 
+agf_build_dense <- function(xi, xp, xx, g, J, w0i, w0p, w0x, cri, crp, crx, cii, cip, cix, agf, nthreads = 1L) {
+    .Call(`_Banksy_agf_build_dense`, xi, xp, xx, g, J, w0i, w0p, w0x, cri, crp, crx, cii, cip, cix, agf, nthreads)
+}
+
+agf_dense_rowstats <- function(H, cols, nthreads = 1L) {
+    .Call(`_Banksy_agf_dense_rowstats`, H, cols, nthreads)
+}
+
+agf_scale_cols_by_group <- function(H, d, grp, nthreads = 1L) {
+    .Call(`_Banksy_agf_scale_cols_by_group`, H, d, grp, nthreads)
+}
+
 banksy_forward_cpp <- function(gcm_i_list, gcm_p_list, gcm_x_list, gcm_nrow, n_cells, W_i_list, W_p_list, W_x_list, W_ncol_vec, group_idx_list, x, split_scale, mu_own_mat, sd_own_mat, mu_h0_mat, sd_h0_mat, lam, valid_own_, valid_h0_) {
     .Call(`_Banksy_banksy_forward_cpp`, gcm_i_list, gcm_p_list, gcm_x_list, gcm_nrow, n_cells, W_i_list, W_p_list, W_x_list, W_ncol_vec, group_idx_list, x, split_scale, mu_own_mat, sd_own_mat, mu_h0_mat, sd_h0_mat, lam, valid_own_, valid_h0_)
 }

@@ -408,3 +408,31 @@ test_that("build timings are reported per pass in a single process", {
     expect_true(all(c("stats", "gram", "embed") %in% names(d$build_timings)))
     expect_true(all(d$build_timings <= d$timings[names(d$build_timings)] + 1e-6))
 })
+
+test_that("the C++ whole-chunk builder equals the R builder bitwise", {
+    sp <- sparse_spe(both)
+    X <- as(counts(sp), "CsparseMatrix")
+    # direct kernel check on random weights
+    set.seed(5)
+    n <- ncol(X)
+    W0 <- Matrix::rsparsematrix(n, n, 5 / n)
+    Cre <- Matrix::rsparsematrix(n, n, 5 / n)
+    Cim <- Matrix::rsparsematrix(n, n, 5 / n)
+    mats <- list(W0 = W0, Cre = Cre, Cim = Cim)
+    J <- sort(sample(n, 200))
+    ref <- .agfChunkRaw(X, mats, J)
+    for (nt in c(1L, 3L))
+        expect_identical(.agfBlocks(X, mats, J, 0L, nt)$H, ref)
+    mats0 <- list(W0 = W0)
+    expect_identical(.agfBlocks(X, mats0, J, 0L, 2L)$H, .agfChunkRaw(X, mats0, J))
+})
+
+test_that("C++ row statistics equal the R ones", {
+    set.seed(6)
+    H <- matrix(rnorm(3000 * 40), 3000, 40)
+    cols <- c(2L, 5L, 9L, 17L, 40L)
+    a <- agf_dense_rowstats(H, cols - 1L, 2L)
+    b <- .agfStatsChunk(H[, cols, drop = FALSE])
+    expect_equal(a$n, b$n)
+    for (k in c("mean", "m2", "min", "max")) expect_equal(a[[k]], b[[k]], tolerance = 1e-12)
+})

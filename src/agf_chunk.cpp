@@ -241,3 +241,129 @@ void agf_add_cols_inplace(NumericMatrix G, NumericVector B, int c0) {
     const double* b = B.begin();
     for (R_xlen_t t = 0; t < n; ++t) g[t] += b[t];
 }
+
+// ---------------------------------------------------------------------------
+// Whole-chunk builder (dense blocks, in-memory X): the raw BANKSY columns
+// rbind(own, |X W0|, |X C|) for the cells J, straight from the CSC slots of
+// X, W0, Cre and Cim, with no R-level subsetting. OpenMP over the chunk's
+// cells; each output column is written by one thread, in the same order as
+// agf_sparse_dense_product / agf_sparse_dense_modulus, so the result equals
+// the R path bitwise. J is 0-based. F = 2g (no AGF) or 3g.
+// [[Rcpp::export]]
+NumericMatrix agf_build_dense(IntegerVector xi, IntegerVector xp,
+                              NumericVector xx, int g, IntegerVector J,
+                              IntegerVector w0i, IntegerVector w0p,
+                              NumericVector w0x,
+                              IntegerVector cri, IntegerVector crp,
+                              NumericVector crx,
+                              IntegerVector cii, IntegerVector cip,
+                              NumericVector cix,
+                              bool agf, int nthreads = 1) {
+    const int nj = J.size();
+    const R_xlen_t F = static_cast<R_xlen_t>(agf ? 3 : 2) * g;
+    NumericMatrix out(F, nj);
+    const int* Xi = xi.begin(); const int* Xp = xp.begin(); const double* Xx = xx.begin();
+    const int* Jp = J.begin();
+    const int* W0i = w0i.begin(); const int* W0p = w0p.begin(); const double* W0x = w0x.begin();
+    const int* Cri = agf ? cri.begin() : NULL; const int* Crp = agf ? crp.begin() : NULL;
+    const double* Crx = agf ? crx.begin() : NULL;
+    const int* Cii = agf ? cii.begin() : NULL; const int* Cip = agf ? cip.begin() : NULL;
+    const double* Cix = agf ? cix.begin() : NULL;
+    double* O = out.begin();
+#ifdef _OPENMP
+    #pragma omp parallel num_threads(nthreads) if (nthreads > 1)
+#endif
+    {
+        std::vector<double> im(agf ? g : 0);
+#ifdef _OPENMP
+        #pragma omp for schedule(dynamic, 16)
+#endif
+        for (int j = 0; j < nj; ++j) {
+            const int c = Jp[j];
+            double* own = O + static_cast<R_xlen_t>(j) * F;
+            double* h0 = own + g;
+            for (int s = Xp[c]; s < Xp[c + 1]; ++s) own[Xi[s]] = Xx[s];
+            for (int t = W0p[c]; t < W0p[c + 1]; ++t) {
+                const int k = W0i[t]; const double w = W0x[t];
+                for (int s = Xp[k]; s < Xp[k + 1]; ++s) h0[Xi[s]] += w * Xx[s];
+            }
+            for (int r = 0; r < g; ++r) h0[r] = std::fabs(h0[r]);
+            if (agf) {
+                double* re = h0 + g;
+                std::fill(im.begin(), im.end(), 0.0);
+                for (int t = Crp[c]; t < Crp[c + 1]; ++t) {
+                    const int k = Cri[t]; const double w = Crx[t];
+                    for (int s = Xp[k]; s < Xp[k + 1]; ++s) re[Xi[s]] += w * Xx[s];
+                }
+                for (int t = Cip[c]; t < Cip[c + 1]; ++t) {
+                    const int k = Cii[t]; const double w = Cix[t];
+                    for (int s = Xp[k]; s < Xp[k + 1]; ++s) im[Xi[s]] += w * Xx[s];
+                }
+                for (int r = 0; r < g; ++r) re[r] = std::sqrt(re[r] * re[r] + im[r] * im[r]);
+            }
+        }
+    }
+    return out;
+}
+
+// Row statistics of the columns cols (0-based) of a dense matrix H: mean,
+// sum of squared deviations (two passes, as .agfStatsChunk), min and max.
+// OpenMP over blocks of rows; each block walks the columns contiguously.
+// [[Rcpp::export]]
+List agf_dense_rowstats(NumericMatrix H, IntegerVector cols, int nthreads = 1) {
+    const R_xlen_t F = H.nrow();
+    const int m = cols.size();
+    NumericVector mean(F), m2(F), mn(F, R_PosInf), mx(F, R_NegInf);
+    const double* h = H.begin();
+    const int* cp = cols.begin();
+    double* Mu = mean.begin(); double* M2 = m2.begin();
+    double* Mn = mn.begin(); double* Mx = mx.begin();
+    const R_xlen_t B = 512;
+    const R_xlen_t nb = (F + B - 1) / B;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads) if (nthreads > 1)
+#endif
+    for (R_xlen_t b = 0; b < nb; ++b) {
+        const R_xlen_t r0 = b * B, r1 = std::min(F, r0 + B);
+        for (int k = 0; k < m; ++k) {
+            const double* col = h + static_cast<R_xlen_t>(cp[k]) * F;
+            for (R_xlen_t r = r0; r < r1; ++r) {
+                const double v = col[r];
+                Mu[r] += v;
+                if (v < Mn[r]) Mn[r] = v;
+                if (v > Mx[r]) Mx[r] = v;
+            }
+        }
+        for (R_xlen_t r = r0; r < r1; ++r) Mu[r] /= m;
+        for (int k = 0; k < m; ++k) {
+            const double* col = h + static_cast<R_xlen_t>(cp[k]) * F;
+            for (R_xlen_t r = r0; r < r1; ++r) { const double e = col[r] - Mu[r]; M2[r] += e * e; }
+        }
+    }
+    return List::create(_["n"] = static_cast<double>(m), _["mean"] = mean,
+                        _["m2"] = m2, _["min"] = mn, _["max"] = mx);
+}
+
+// d[, grp[j]] * H[, j] for every column j, as a new matrix (H is not
+// changed; d: F x n_groups; grp 0-based). OpenMP over columns.
+// [[Rcpp::export]]
+NumericMatrix agf_scale_cols_by_group(NumericMatrix H, NumericMatrix d,
+                                      IntegerVector grp, int nthreads = 1) {
+    const R_xlen_t F = H.nrow();
+    const int m = H.ncol();
+    NumericMatrix out(F, m);
+    const double* h = H.begin();
+    double* o = out.begin();
+    const double* dd = d.begin();
+    const int* gp = grp.begin();
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+#endif
+    for (int j = 0; j < m; ++j) {
+        const double* col = h + static_cast<R_xlen_t>(j) * F;
+        double* oc = o + static_cast<R_xlen_t>(j) * F;
+        const double* dg = dd + static_cast<R_xlen_t>(gp[j]) * F;
+        for (R_xlen_t r = 0; r < F; ++r) oc[r] = dg[r] * col[r];
+    }
+    return out;
+}

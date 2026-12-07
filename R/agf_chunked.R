@@ -322,6 +322,18 @@
     g <- nrow(X)
     nj <- length(J)
     agf <- !is.null(mats$Cre)
+    if (s == 0L && inherits(X, 'dgCMatrix')) {
+        # All rows dense and X in memory: build the whole chunk in C++, from
+        # the CSC slots, without R-level subsetting (bitwise the same result)
+        e <- integer(0)
+        H <- agf_build_dense(X@i, X@p, X@x, g, J - 1L,
+                             mats$W0@i, mats$W0@p, mats$W0@x,
+                             if (agf) mats$Cre@i else e, if (agf) mats$Cre@p else e,
+                             if (agf) mats$Cre@x else numeric(0),
+                             if (agf) mats$Cim@i else e, if (agf) mats$Cim@p else e,
+                             if (agf) mats$Cim@x else numeric(0), agf, nt)
+        return(list(S = NULL, H = H))
+    }
     W0 <- mats$W0[, J, drop = FALSE]
     C <- if (agf) cbind(mats$Cre[, J, drop = FALSE],
                         mats$Cim[, J, drop = FALSE])
@@ -390,9 +402,26 @@
 
 # A = Z_J^T Q (|J| x k), and Y += Z_J A in place when Y is given. With
 # raw = TRUE, Z_J is replaced by the unscaled, uncentred R_J.
-.agfChunkProd <- function(b, J, sc, s, Q, Y = NULL, raw = FALSE) {
+.agfChunkProd <- function(b, J, sc, s, Q, Y = NULL, raw = FALSE, nt = 1L) {
     F <- nrow(Q)
     k <- ncol(Q)
+    if (s == 0L && !raw) {
+        # All rows dense: scale a copy of the chunk (b is not changed), then
+        # one BLAS product each way; the centring is a rank-one term per group
+        gid <- if (is.null(sc$cell_group)) integer(length(J))
+               else as.integer(sc$cell_group[J]) - 1L
+        H <- agf_scale_cols_by_group(b$H, sc$d, gid, nt)
+        mq <- crossprod(sc$d * sc$mu, Q)            # n_groups x k
+        A <- crossprod(H, Q) - mq[gid + 1L, , drop = FALSE]
+        if (!is.null(Y)) {
+            ug <- sort(unique(gid)) + 1L
+            cs <- rowsum(A, gid + 1L, reorder = TRUE)  # groups x k, sorted
+            delta <- H %*% A -
+                (sc$d[, ug, drop = FALSE] * sc$mu[, ug, drop = FALSE]) %*% cs
+            agf_add_inplace(Y, delta)
+        }
+        return(A)
+    }
     iS <- seq_len(s)
     iH <- if (s < F) (s + 1L):F else integer(0)
     QS <- Q[iS, , drop = FALSE]
@@ -431,8 +460,16 @@
 # lower(G) += sum over the chunk's columns of z z^T without the centring:
 # (D R)(D R)^T, per stat group. The centring, - sum_g n_g mu~_g mu~_g^T with
 # mu~ = D mu, is applied once at the end (.agfGramFinish).
-.agfChunkGram <- function(G, b, J, sc, s) {
+.agfChunkGram <- function(G, b, J, sc, s, nt = 1L) {
     F <- nrow(G)
+    if (s == 0L) {
+        # All rows dense: scale each column by its group's d (a new buffer;
+        # b is not changed), then one rank-|J| update
+        grp <- if (is.null(sc$cell_group)) integer(length(J))
+               else as.integer(sc$cell_group[J]) - 1L
+        agf_syrk_lower(G, agf_scale_cols_by_group(b$H, sc$d, grp, nt), 0L, 1)
+        return(invisible(G))
+    }
     iS <- seq_len(s)
     iH <- if (s < F) (s + 1L):F else integer(0)
     for (gr in .agfGroupsIn(J, sc$cell_group)) {
@@ -460,8 +497,10 @@
 }
 
 # Feature statistics of a chunk's columns cols (raw), for the Chan merge
-.agfStatsBlocks <- function(b, cols, s) {
+.agfStatsBlocks <- function(b, cols, s, nt = 1L) {
     n <- as.double(length(cols))   # double: n_a * n_b overflows integer
+    if (s == 0L && !is.null(b$H))
+        return(agf_dense_rowstats(b$H, as.integer(cols) - 1L, nt))
     out <- list(n = n, mean = NULL, m2 = NULL, min = NULL, max = NULL)
     if (s > 0L) {
         S <- b$S[, cols, drop = FALSE]
@@ -497,7 +536,9 @@
     run <- function(ts, forked) {
         # BLAS threads for this process (a forked worker sets its own after
         # the fork, so the main process's BLAS pool is never used across it)
-        if (num_threads > 1L) {
+        # Forked workers always set it (to 1 by default), so that k workers do
+        # not each start a BLAS pool as large as the machine
+        if (forked || num_threads > 1L) {
             old <- agf_blas_threads(num_threads)
             if (!forked && old > 0L) on.exit(agf_blas_threads(old), add = TRUE)
         }
@@ -667,7 +708,7 @@
             gj <- if (is.null(stat_group)) rep(1L, length(J)) else stat_group[J]
             for (g in unique(gj))
                 acc$st[[g]] <- .agfStatsMerge(
-                    acc$st[[g]], .agfStatsBlocks(b, which(gj == g), s_rows))
+                    acc$st[[g]], .agfStatsBlocks(b, which(gj == g), s_rows, nt))
             if (merge_start)
                 .agfChunkProd(b, J, NULL, s_rows, P, acc$T, raw = TRUE)
             acc
@@ -752,7 +793,7 @@
     power <- function(Q) .agfReduceChunks(chunks,
         init = function() matrix(0, F, ncol(Q)),
         step = function(Y, J, t) {
-            .agfChunkProd(blocks(J), J, sc, s_rows, Q, Y)
+            .agfChunkProd(blocks(J), J, sc, s_rows, Q, Y, nt = nt)
             Y
         }, num_cores = nc, num_threads = nt,
         merge = function(a, b) { agf_add_inplace(a, b); a })
@@ -761,7 +802,7 @@
         init = function() list(G = matrix(0, ncol(Q), ncol(Q)),
                                C = list(), J = list()),
         step = function(acc, J, t) {
-            C <- .agfChunkProd(blocks(J), J, sc, s_rows, Q)
+            C <- .agfChunkProd(blocks(J), J, sc, s_rows, Q, nt = nt)
             list(G = acc$G + crossprod(C), C = c(acc$C, list(C)),
                  J = c(acc$J, list(J)))
         }, num_cores = nc, num_threads = nt,
@@ -778,7 +819,7 @@
         G <- .agfGramCollect(.agfReduceChunks(chunks,
             init = function() matrix(0, F, F),
             step = function(G, J, t) {
-                .agfChunkGram(G, blocks(J), J, sc, s_rows)
+                .agfChunkGram(G, blocks(J), J, sc, s_rows, nt)
                 G
             }, num_cores = nc, num_threads = nt,
             finish = .agfGramToFile), F)
