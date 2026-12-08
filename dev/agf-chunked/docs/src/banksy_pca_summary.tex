@@ -30,6 +30,7 @@
   dim/.style={font=\scriptsize, text=black!60, align=center},
   flow/.style={-{Stealth[length=2mm]}, line width=0.7pt, black!60},
   ask/.style={draw=black!65, fill=cX, rounded corners=2pt, font=\scriptsize, align=center, inner sep=3pt},
+  thr/.style={-{Stealth[length=1.5mm]}, line width=0.6pt, cChunk},
   ans/.style={draw=black!65, rounded corners=6pt, font=\scriptsize, align=center, inner sep=4pt, line width=0.8pt},
 }
 \newcommand{\mat}[7]{%
@@ -287,6 +288,55 @@ MOSTA & -- & 9.1 h (16 it) \\
 
 % ---------------------------------------------------------------------------
 \section{One process, one $G$: Option A and the C++ builder}
+
+\begin{frame}{Words (1): process, worker, fork, thread}
+\headline{Workers are separate copies of the program, each with its own memory; threads share one memory.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % workers via fork
+  \node[font=\small\bfseries] at (2.6,3.35) {workers (made by fork)};
+  \node[blk, fill=cX, minimum width=1.5cm, minimum height=1.1cm] (m) at (0.6,1.7) {\scriptsize main\\\scriptsize process\\\scriptsize (R)};
+  \foreach \k/\y in {1/2.75,2/1.7,3/0.65} {
+    \node[blk, fill=cZ, minimum width=1.7cm, minimum height=0.8cm] (w\k) at (3.6,\y) {\scriptsize worker \k\\\scriptsize own memory};
+    \draw[flow] (m.east) -- node[dim, above, sloped] {\tiny fork} (w\k.west);
+    \node[blk, fill=cHone, minimum width=0.55cm, minimum height=0.55cm] at (4.85,\y) {\tiny $G_{\k}$};
+  }
+  % threads
+  \node[font=\small\bfseries] at (9.0,3.35) {threads (inside one process)};
+  \draw[line width=0.7pt, black!60, rounded corners=3pt] (6.9,0.2) rectangle (11.1,3.05);
+  \node[dim, anchor=north west] at (6.95,3.0) {one process, one memory};
+  \node[blk, fill=cHone, minimum width=1.3cm, minimum height=1.3cm] (G) at (10.2,1.5) {$G$};
+  \foreach \t/\y in {1/2.4,2/1.9,3/1.4,4/0.9,5/0.45} {
+    \draw[thr] (7.15,\y) -- (9.45,1.5+0.12*\t-0.36);
+  }
+  \node[dim, text=cChunk] at (8.1,0.55) {threads};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}\small
+  \item \textbf{Process}: one running copy of a program, with its own private memory. An R session is one process.
+  \item \textbf{Fork}: the operating system's way of cloning a process. The clone starts with a copy of the parent's memory; from then on the two are separate.
+  \item \textbf{Worker}: in this code, a forked clone of the main R process that works through its share of the chunks. Each worker has its own memory, so each holds its own $G$.
+  \item \textbf{Thread}: a strand of work inside one process. Threads run on different cores at the same time but see the \emph{same} memory, so they can all add into one $G$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Words (2): OpenMP and BLAS}
+\headline{OpenMP splits our own C++ loops across threads; BLAS is a library that does the big matrix multiply, with its own threads.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[blk, fill=cChunk!25, minimum width=4.8cm, minimum height=1.25cm] (omp) at (2.6,1.2) {\textbf{OpenMP}\\\scriptsize a compiler feature for C/C++:\\\scriptsize mark a loop, and its iterations are shared out to $T$ threads};
+  \node[blk, fill=cHone!60, minimum width=4.8cm, minimum height=1.25cm] (blas) at (8.6,1.2) {\textbf{BLAS} (here: OpenBLAS)\\\scriptsize the standard library of matrix arithmetic;\\\scriptsize \texttt{dsyrk} computes $G \mathrel{+}= Z_J Z_J^{\top}$};
+  \node[dim] at (2.6,0.25) {used for: building $Z_J$ (our code)};
+  \node[dim] at (8.6,0.25) {used for: the multiply (not our code)};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}\small
+  \item \textbf{OpenMP}: in our C++ builder, the loop ``for each cell $j$ in the chunk, compute column $j$'' carries one line (\texttt{\#pragma omp parallel for}); with $T$ threads, each thread computes a share of the columns.
+  \item \textbf{BLAS} (Basic Linear Algebra Subprograms): a long-standing, highly tuned library that R already uses for matrix products. OpenBLAS is the version installed here. It starts its own threads, separately from OpenMP.
+  \item So there are two thread counts to set: OpenMP's (for building) and BLAS's (for multiplying). The option \texttt{num\_threads} sets both.
+  \item \textbf{Why threads cannot simply go inside workers}: OpenMP keeps internal state that does not survive a fork, so a forked worker that starts OpenMP threads can hang forever. Hence the fallback to one thread per worker.
+\end{itemize}
+\end{frame}
 
 \begin{frame}{Why workers run out of room, and the fix}
 \headline{Workers each hold a whole $G$; Option A shares one $G$ among threads.}
