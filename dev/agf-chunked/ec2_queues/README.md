@@ -15,3 +15,17 @@ with the overflow fix installed in `~/Rlib_fix`.
 
 Results: `../results/ec2v2_*`, `ec2v4_*`, `ec2v5_*`; summary in
 `../results/summary-sparse-blocks.md`.
+
+7 December 2026, r8a.4xlarge (16 cores, 123 GB), package from
+`feat-agf-threads` (C++ builder) and Joseph's `feat-scaling` in
+`~/Rlib_joseph`:
+
+- `start_all.sh`: starts `run_2M.sh` then `run_joseph.sh` in tmux session
+  `r2M`, plus `watchdog_2M.sh` (stops the box when `r2M` ends).
+- `run_2M.sh`: gram at M = 1 on the Visium HD crop and on 5 copies (2M
+  cells). Its 2M rsvd step was skipped by hand to finish by 8 pm.
+- `run_joseph.sh`: rsvd on the crop with the new code; Joseph's Lanczos and
+  Gram against our gram at 1M (ABCA-4, Xenium) and his tiled Gram at 10M.
+
+Results: `../results/r2M_*`, `joseph_*`; summary in
+`../results/summary-r2M-joseph.md`.

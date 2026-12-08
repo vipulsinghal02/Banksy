@@ -1,0 +1,10 @@
+abca4_x7 his-gram(group) vs ours-gram(group) 4.47e-08 4.71e-08 4.21e-08 6.14e-08 
+abca4_x7 his-lanczos(group) vs ours-gram(group) 2.11e-08 3.33e-08 2.98e-08 1.44e-06 
+abca4_x7 his-gram(tiles) vs ours-gram(one tissue) 0 3.33e-08 2.11e-08 4.71e-08 
+abca4_x7 his-lanczos(tiles) vs ours-gram(one tissue) 3.33e-08 5.16e-08 5.96e-08 2.18e-05 
+xen_x16 his-gram(group) vs ours-gram(group) 5.16e-08 6.32e-08 6.14e-08 6.14e-08 
+xen_x16 his-lanczos(group) vs ours-gram(group) 6.66e-08 5.77e-08 4.94e-08 0.000539 
+xen_x16 his-gram(tiles) vs ours-gram(one tissue) 9.19e-08 9.06e-08 6.99e-08 7.15e-08 
+xen_x16 his-lanczos(tiles) vs ours-gram(one tissue) 6.99e-08 6.32e-08 6.66e-08 0.000537 
+xen_x158 his-gram(tiles, one tissue) vs ours-gram(per copy, saved) 0.00808 0.0124 0.015 0.0163 
+xen_x16 ours-gram(per copy) vs ours-gram(one tissue) 0.0073 0.0112 0.0135 0.0148   # added by hand: one tissue != per copy even for exact copies
