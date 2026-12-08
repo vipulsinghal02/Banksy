@@ -1,0 +1,514 @@
+\documentclass[9pt,aspectratio=169]{beamer}
+\usetheme[progressbar=frametitle,numbering=fraction]{metropolis}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{etoolbox}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta,decorations.pathreplacing,shapes.geometric}
+\AtBeginEnvironment{itemize}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+\AtBeginEnvironment{enumerate}{\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+
+\title{BANKSY principal components at scale: everything we found}
+\subtitle{Chunked gram, randomized SVD and Joseph's lazy operator, 27 November -- 7 December 2026}
+\date{8 December 2026}
+\author{Vipul Singhal}
+
+\definecolor{cHead}{HTML}{23373B}
+\definecolor{cOwn}{HTML}{8FBBD9}
+\definecolor{cHzero}{HTML}{A8D5A2}
+\definecolor{cHone}{HTML}{F4B183}
+\definecolor{cZ}{HTML}{D9D9D9}
+\definecolor{cChunk}{HTML}{E15759}
+\definecolor{cJ}{HTML}{4E79A7}
+\definecolor{cQ}{HTML}{9C7FC9}
+\definecolor{cSmall}{HTML}{F2CF5B}
+\definecolor{cX}{HTML}{EDEDED}
+\definecolor{cGood}{HTML}{59A14F}
+\tikzset{
+  blk/.style={draw=black!65, line width=0.5pt, inner sep=2pt, outer sep=0pt, font=\small, align=center},
+  dim/.style={font=\scriptsize, text=black!60, align=center},
+  flow/.style={-{Stealth[length=2mm]}, line width=0.7pt, black!60},
+  ask/.style={draw=black!65, fill=cX, rounded corners=2pt, font=\scriptsize, align=center, inner sep=3pt},
+  ans/.style={draw=black!65, rounded corners=6pt, font=\scriptsize, align=center, inner sep=4pt, line width=0.8pt},
+}
+\newcommand{\mat}[7]{%
+  \node[blk, minimum width=#4cm, minimum height=#5cm, fill=#6] (#1) at (#2,#3) {#7};}
+\newcommand{\headline}[1]{%
+  {\color{cHead}\textbf{#1}}\par\vspace{0.5mm}\hrule\vspace{1.5mm}}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\begin{frame}{The answer}
+\headline{Without the AGF, use Joseph's path; with the AGF, use our chunked gram. rsvd is not needed.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=0.9cm]
+  \node[ask] (q1) at (0,3) {Does the run use the AGF?\\($M = 1$)};
+  \node[ask] (q2) at (-4,1.4) {Does each sample's expression\\fit in one dgCMatrix ($< 2^{31}$ nonzeros)\\and in memory?};
+  \node[ans, draw=cJ, fill=cJ!12] (a1) at (-6,-0.6) {Joseph's \textbf{Lanczos}\\(lazy operator)\\fastest, exact to 15+ PCs};
+  \node[ans, draw=cJ, fill=cJ!12] (a2) at (-2,-0.6) {Joseph's \textbf{tiled Gram}\\(\texttt{spatial\_tiles})\\exact, past $2^{31}$, low memory};
+  \node[ans, draw=cChunk, fill=cChunk!12] (a3) at (4,1.4) {Our \textbf{chunked gram}\\dense blocks, one process $\times$ threads\\exact; memory $\approx 8F^2$ bytes for $G$};
+  \node[ans, draw=black!40, fill=cX, text=black!60] (a4) at (4,-0.6) {rsvd: only if whole transcriptome,\\no gene selection, $n_{\mathrm{iter}} \ge 16$;\\at most $1.5\times$ faster, untested at scale};
+  \draw[flow] (q1) -| node[dim, above, pos=0.25] {no ($M = 0$)} (q2);
+  \draw[flow] (q1) -| node[dim, above, pos=0.25] {yes ($M = 1$)} (a3);
+  \draw[flow] (q2) -| node[dim, left, pos=0.7] {yes} (a1);
+  \draw[flow] (q2) -| node[dim, right, pos=0.7] {no} (a2);
+  \draw[flow, dashed, black!40] (a3) -- node[dim, right] {exception} (a4);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \textbf{Merge to aim for:} Joseph's tiles and input--output, with our C++ AGF chunk builder supplying the AGF rows, and Gram as the exact default.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The findings in six lines}
+\headline{Each line is one slide group later in the deck.}
+\begin{enumerate}
+  \item \textbf{Chunking is exact at every size.} Copies of one tissue got the same 20 PCs to $\sin\theta \le 5 \times 10^{-8}$, at 5, 10 and 20 million cells.
+  \item \textbf{rsvd at its defaults (4 iterations) is wrong.} It needs 8 iterations on imaging panels, 16--32 on whole-transcriptome data, and does not converge at 16 after HVG selection.
+  \item \textbf{At equal accuracy, gram wins} on every imaging panel and after HVG selection: $1.3$--$2.4\times$ faster than rsvd at 10M cells.
+  \item \textbf{One process with threads holds one $G$.} With the C++ chunk builder, gram on a whole-transcriptome crop fell from 203 s to 106 s.
+  \item \textbf{Gram scales to 2M whole-transcriptome cells:} 75.6 min, 30.5 GB, on 16 cores.
+  \item \textbf{Joseph's Gram equals ours to $10^{-7}$}, and his M = 0 code is $2$--$8\times$ faster than ours. His Lanczos is exact through 15 PCs; at 20 the tail of a flat spectrum drifts.
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{The problem}
+
+\begin{frame}{The BANKSY matrix}
+\headline{Each cell gets three stacked feature blocks; the matrix is too big to store, so it is rebuilt in chunks.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \mat{own}{0}{2.4}{5}{0.8}{cOwn}{own expression $X$ \;($g$ rows)}
+  \mat{h0}{0}{1.6}{5}{0.8}{cHzero}{neighbour mean $\lambda$-weighted, $H_0$ \;($g$ rows)}
+  \mat{h1}{0}{0.8}{5}{0.8}{cHone}{AGF $|H_1|$ \;($g$ rows, only when $M = 1$)}
+  \draw[decorate, decoration={brace, amplitude=4pt}] (-2.6,0.4) -- node[dim, left=5pt] {$F = 3g$} (-2.6,2.8);
+  \node[dim, above] at (0,2.85) {one column per cell: $n$ columns};
+  \fill[cChunk, opacity=0.35] (0.6,0.4) rectangle (1.3,2.8);
+  \draw[cChunk, line width=1pt] (0.6,0.4) rectangle (1.3,2.8);
+  \node[dim, text=cChunk, below] at (0.95,0.4) {chunk $J$};
+  \node[blk, fill=cX, anchor=west] (x) at (4.2,2.2) {cell $j$ and its\\$k$ spatial neighbours};
+  \draw[flow] (x.west) -- (1.35,1.6);
+  \node[dim, anchor=west, text width=5.2cm] at (4.2,0.9) {a column needs only its own cell and its neighbours, so any chunk of columns can be rebuilt from the expression matrix on demand};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item Whole transcriptome ($g \approx 17$--$20$k genes) with the AGF: $F \approx 52$--$61$k rows. At 10M cells, $Z$ dense would be 4--5 PB.
+  \item PCA needs the top 20 left singular vectors of the scaled $Z$; only products with $Z$ are needed, never $Z$ itself.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Three ways to get the principal components}
+\headline{gram and Lanczos are exact; rsvd is approximate, and its error depends on the spectrum.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=0.85cm]
+  % gram
+  \node[blk, fill=cX] (g1) at (0,2.6) {chunk $Z_J$};
+  \mat{G}{3.0}{2.6}{0.9}{0.9}{cHone}{$G$}
+  \node[blk, fill=cGood!25] (g3) at (6.2,2.6) {eigenvectors of $G$};
+  \draw[flow] (g1) -- node[dim, above] {$G \mathrel{+}= Z_J Z_J^{\top}$} (G);
+  \draw[flow] (G) -- node[dim, above] {once, $F \times F$} (g3);
+  \node[font=\small\bfseries, anchor=east] at (-1.1,2.6) {gram};
+  \node[dim, anchor=west] at (8.0,2.6) {3 passes over cells\\memory $8F^2$ bytes};
+  % rsvd
+  \node[blk, fill=cX] (r1) at (0,1.2) {random $Q$\\($F \times (20{+}p)$)};
+  \node[blk, fill=cQ!30] (r2) at (3.0,1.2) {$Q \leftarrow \mathrm{orth}(Z Z^{\top} Q)$};
+  \node[blk, fill=cSmall!60] (r3) at (6.2,1.2) {small SVD};
+  \draw[flow] (r1) -- (r2); \draw[flow] (r2) -- (r3);
+  \node[dim, below=1pt] at (r2.south) {repeat $n_{\mathrm{iter}}$ times};
+  \node[font=\small\bfseries, anchor=east] at (-1.1,1.2) {rsvd};
+  \node[dim, anchor=west] at (8.0,1.2) {$n_{\mathrm{iter}} + 2$ passes\\small memory per worker};
+  % lanczos
+  \node[blk, fill=cX] (l1) at (0,-0.2) {sparse $X$, $W$};
+  \node[blk, fill=cJ!25] (l2) at (3.0,-0.2) {$v \mapsto Z^{\top} Z v$\\without forming $Z$};
+  \node[blk, fill=cGood!25] (l3) at (6.2,-0.2) {Lanczos (irlba)};
+  \draw[flow] (l1) -- (l2); \draw[flow] (l2) -- (l3);
+  \node[font=\small\bfseries, anchor=east] at (-1.1,-0.2) {Lanczos};
+  \node[dim, anchor=west] at (8.0,-0.2) {Joseph's; $M = 0$ only\\needs $X$ as dgCMatrix};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \textbf{rsvd's error}: direction $i$ is off by about $(\sigma_{21+p}/\sigma_i)^{2(n_{\mathrm{iter}}+1)}$. On a flat spectrum only more iterations help.
+  \item \textbf{Lanczos} converges to a tolerance; when two singular values nearly tie, the last PC can stop between them.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{How correctness was tested}
+\headline{Lay exact copies of one tissue side by side: every copy must get the same components.}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\small
+\begin{center}
+\begin{tikzpicture}[x=0.75cm,y=0.75cm]
+  \foreach \i in {0,1,2} { \foreach \j in {0,1} {
+    \fill[cOwn!60] (\i*1.5,\j*1.5) rectangle ++(1.1,1.1);
+    \foreach \a/\b in {0.2/0.3,0.5/0.8,0.8/0.4,0.3/0.6,0.7/0.2,0.9/0.9} { \fill[cChunk!70] (\i*1.5+\a,\j*1.5+\b) circle (1.3pt); }
+  } }
+  \node[dim] at (2.0,3.1) {copies, with gaps wider than any neighbourhood};
+  \draw[<->, black!50] (1.1,-0.2) -- node[dim, below] {gap} (1.5,-0.2);
+\end{tikzpicture}
+\end{center}
+\begin{enumerate}
+  \item Each cell has the same neighbours as its original, so the same column of $Z$.
+  \item So each copy's rows of the embedding must match copy 1's.
+  \item The check tests chunking and parallel code. It does \emph{not} test accuracy: a wrong method is wrong the same way on every copy.
+\end{enumerate}
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\includegraphics[height=0.62\textheight]{ec2_spatial_xenium_5M_all.png}\\
+{\scriptsize Xenium, 5M cells: 79 copies, clusters coincide.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Measures used throughout}
+\headline{$\sin\theta_k$ for subspaces, kNN overlap for what clustering sees.}
+\begin{itemize}
+  \item $\boldsymbol{\sin\theta_k}$: sine of the largest principal angle between the first $k$ PCs of two embeddings. $0$ = same subspace; $1$ = some direction is orthogonal. Floor in double precision $\approx 3 \times 10^{-8}$.
+  \item \textbf{Overlap}: mean over cells of the Jaccard index of each cell's 20 nearest neighbours in the two 20-PC embeddings. $1$ = identical neighbourhoods.
+  \item \textbf{Accuracy-matched rsvd}: settings that reach $\sin\theta_{20} \le 0.03$ and overlap $\ge 0.97$ against gram.
+  \item \textbf{Data}: ABCA-4 (MERFISH, 1,122 genes); Xenium Prime 5K (5,000 genes); Visium HD 8\,\textmu m (17,213 genes); MOSTA Stereo-seq (20,209 genes).
+  \item \textbf{Machine}: one r8a.4xlarge (16 cores, AVX-512, 123 GB) unless stated.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{Chunking at 5, 10 and 20 million cells}
+
+\begin{frame}{Chunking is exact at every size}
+\headline{Every chunked run passed the copy check: worst $\sin\theta_{20}$ $4.9 \times 10^{-8}$, overlap 1.0.}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_copy_check.png}
+\end{column}
+\begin{column}{0.43\textwidth}
+\begin{itemize}
+  \item ABCA-4 at 5, 10, 20M; Xenium at 5, 10M; Visium HD and MOSTA at 10M.
+  \item With and without the AGF; gram and rsvd.
+  \item 20M ABCA-4 with the AGF fitted in 123 GB, only just: gram 82.8 min, 118 GB peak.
+  \item The main process's build peak (about 5 GB per million cells with the AGF) sets how far one machine goes: about 22M cells on 123 GB, 46M on 256 GB.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Time and memory grow linearly with cells}
+\headline{Doubling the cells about doubles the time; memory follows the main process.}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_time_vs_cells.png}
+\end{column}
+\begin{column}{0.49\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_memory_vs_cells.png}
+\end{column}
+\end{columns}
+\vspace{1mm}
+{\scriptsize Baseline (dense chunk builder, 28--29 Nov). rsvd in these two plots ran at its defaults, which are not accurate enough (next section); its times are cost references only.}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{rsvd against gram}
+
+\begin{frame}{rsvd at its defaults is not accurate enough}
+\headline{Iterations decide accuracy; oversampling alone does little.}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_sweep_cost_accuracy.png}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{itemize}
+  \item Whole-transcriptome crops with the AGF, rsvd at 4 iterations, oversample 10: overlap with gram 0.24--0.48.
+  \item Needed for overlap $\ge 0.97$:
+  \begin{itemize}
+    \item imaging panels: 8 iterations, oversample 40;
+    \item whole transcriptome: 16 (overlap 0.98) or 32 ($\ge 0.9996$).
+  \end{itemize}
+  \item Cost grows with the passes: 16 iterations cost about $3\times$ the default, 32 about $5.7\times$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{After gene selection, rsvd does not converge}
+\headline{With 2,000--5,000 HVGs, gram is $1.6$--$2.3\times$ faster than rsvd and rsvd is still wrong at 16 iterations.}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_hvg_test.png}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{itemize}
+  \item Overlap at 16 iterations: Visium HD 0.31; MOSTA 0.78--0.90.
+  \item gram: 13--38 s in one process, 3.5 GB.
+  \item Likely cause: scaling every selected gene to unit variance flattens the spectrum.
+  \item \textbf{Caveat}: part of the low overlap may be near-tied singular values around PC 20 (see the Lanczos slide); the top 5--10 PCs still converge only slowly.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Ten million cells, at equal accuracy}
+\headline{On imaging panels gram is faster and exact; whole-transcriptome rsvd took 8--9 hours.}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\centering
+\includegraphics[width=\textwidth]{ec2_matched_10M.png}
+\end{column}
+\begin{column}{0.46\textwidth}
+\small
+\begin{tabular}{lrr}
+\toprule
+data (with AGF) & gram & rsvd, matched \\
+\midrule
+ABCA-4 & \textbf{15.7 min} & 37.8 min (8 it) \\
+Xenium & \textbf{83.3 min} & 111 min (8 it) \\
+Visium HD & -- & 8.1 h (16 it) \\
+MOSTA & -- & 9.1 h (16 it) \\
+\bottomrule
+\end{tabular}
+\vspace{2mm}
+\begin{itemize}
+  \item rsvd matches gram: $\sin\theta_{20} \le 1.1 \times 10^{-5}$.
+  \item gram was not run at 10M on whole transcriptome: each worker held a 21--29 GB $G$, so only 2--3 fit. That led to Option A.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{One process, one $G$: Option A and the C++ builder}
+
+\begin{frame}{Why workers run out of room, and the fix}
+\headline{Workers each hold a whole $G$; Option A shares one $G$ among threads.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[font=\small\bfseries] at (2.6,3.3) {before: forked workers};
+  \draw[line width=0.6pt, black!50] (0,0.4) rectangle (5.2,3.0);
+  \node[blk, fill=cX, minimum width=1.2cm, minimum height=1.6cm] at (0.75,1.6) {\scriptsize main\\\scriptsize 30 GB};
+  \foreach \k/\x in {1/2.0,2/3.15,3/4.3} {
+    \node[blk, fill=cHone, minimum width=1.0cm, minimum height=1.6cm] at (\x,1.6) {\scriptsize $G_{\k}$\\\scriptsize 29 GB};
+  }
+  \node[dim] at (2.6,0.1) {3 of 16 cores busy (MOSTA, $F = 60{,}627$)};
+  \node[font=\small\bfseries] at (8.6,3.3) {Option A: one process, $T$ threads};
+  \draw[line width=0.6pt, black!50] (6.2,0.4) rectangle (11.2,3.0);
+  \node[blk, fill=cX, minimum width=1.2cm, minimum height=1.6cm] at (6.95,1.6) {\scriptsize main};
+  \node[blk, fill=cHone, minimum width=1.6cm, minimum height=1.6cm] (G) at (9.0,1.6) {$G$};
+  \foreach \t in {0,...,7} { \draw[-{Stealth[length=1.2mm]}, cChunk, line width=0.5pt] (10.9,0.7+\t*0.25) -- (9.85,1.0+\t*0.08); }
+  \node[dim, text=cChunk] at (10.55,2.75) {16 threads};
+  \node[dim] at (8.6,0.1) {all 16 cores, one $G$};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item \texttt{agf\_control(num\_threads = T)}: OpenMP threads build the chunk; BLAS threads do $G \mathrel{+}= Z_J Z_J^{\top}$. Results identical for any $T$ ($\sin\theta \le 8 \times 10^{-8}$).
+  \item \textbf{The multiply is 90--95\% of the time} on whole-transcriptome data, so BLAS threads matter and builder threads barely do.
+  \item Workers with threads deadlock (OpenMP after fork), so \texttt{num\_cores > 1} falls back to one thread per worker.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The crop, step by step}
+\headline{Dense blocks, threads and the C++ builder: gram on the crop went from 203 s to 106 s.}
+\small
+\centering
+\includegraphics[height=0.5\textheight]{sum_crop_road.png}
+\begin{itemize}
+  \item \textbf{C++ builder} (\texttt{d2c6f05}): the whole chunk, row statistics and column scaling in C++ with OpenMP. Statistics pass: 18.8 s $\to$ 2.2 s (Visium HD crop, $M = 0$); 82 s $\to$ 9.7 s (ABCA-4, 1.1M cells).
+  \item rsvd at 16 iterations, on the same code: 69 s, i.e. 0.65$\times$ gram's time; kNN overlap with gram 0.976.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Two million whole-transcriptome cells}
+\headline{Gram with the AGF on 2M cells: 75.6 min and 30.5 GB on 16 cores, at no more than linear cost.}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\centering
+\includegraphics[width=\textwidth]{sum_2M_split.png}\\[1mm]
+\begin{itemize}
+  \item Visium HD $\times 5$: 1,967,715 cells, $F = 51{,}639$; one process $\times$ 16 threads.
+  \item 98$\times$ the crop's cells, but 0.94 s per 500-cell chunk against the crop's 2.4 s. Cause unknown.
+  \item 2M rsvd was cut for time; extrapolated, about 1.7 h against gram's 1.26 h. Untested.
+\end{itemize}
+\end{column}
+\begin{column}{0.43\textwidth}
+\centering
+\includegraphics[width=0.95\textwidth]{sum_2M_memory.png}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{Joseph's \texttt{feat-scaling} branch}
+
+\begin{frame}{What Joseph's branch adds}
+\headline{Tiles of core cells plus a halo of neighbours: each read independently, so the $2^{31}$ limit applies per tile.}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \i in {0,1,2} { \foreach \j in {0,1,2} { \draw[black!40] (\i*1.3,\j*1.3) rectangle ++(1.3,1.3); } }
+  \fill[cJ!15] (1.05,1.05) rectangle (2.85,2.85);
+  \fill[cJ!45] (1.3,1.3) rectangle (2.6,2.6);
+  \draw[cJ, dashed, line width=0.8pt] (1.05,1.05) rectangle (2.85,2.85);
+  \node[font=\scriptsize] at (1.95,1.95) {core};
+  \node[dim, text=cJ] at (1.95,3.15) {halo: neighbours of core cells};
+  \foreach \a/\b in {0.3/0.5,0.9/2.2,1.6/1.7,2.2/2.1,3.1/0.6,3.4/3.2,0.5/3.5,2.9/1.4,1.9/0.4} { \fill[black!50] (\a,\b) circle (1pt); }
+\end{tikzpicture}
+\end{center}
+\end{column}
+\begin{column}{0.53\textwidth}
+\begin{itemize}
+  \item \texttt{spatial\_tiles = N}: split one tissue into $N$ tiles; exact kNN per tile, with the halo grown until each core cell's $k$-th neighbour is surely inside.
+  \item \textbf{Tiled Gram}: read core + halo, build that tile's columns, add into $G$. Passes $2^{31}$ for one tissue; his NEWS reports up to 1 billion cells.
+  \item \textbf{Lanczos}: per sample, so past $2^{31}$ only across samples; one tissue still becomes one dgCMatrix.
+  \item GPU options (CUDA covariance, cuSPARSE).
+  \item Everything is $M = 0$: no AGF.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Joseph's results equal ours}
+\headline{Two independent implementations agree to the floor of double precision.}
+\small
+\begin{center}
+\begin{tabular}{llcccc}
+\toprule
+& & \multicolumn{4}{c}{$\sin\theta_k$ against our gram} \\
+\cmidrule(lr){3-6}
+data (1M cells, $M = 0$) & his method & $k = 5$ & 10 & 15 & 20 \\
+\midrule
+ABCA-4 $\times 7$ & Gram, per copy & $4\mathrm{e}{-8}$ & $5\mathrm{e}{-8}$ & $4\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ \\
+& Gram, 16 tiles, one tissue & $0$ & $3\mathrm{e}{-8}$ & $2\mathrm{e}{-8}$ & $5\mathrm{e}{-8}$ \\
+& Lanczos, per copy & $2\mathrm{e}{-8}$ & $3\mathrm{e}{-8}$ & $3\mathrm{e}{-8}$ & $1\mathrm{e}{-6}$ \\
+& Lanczos, 16 tiles & $3\mathrm{e}{-8}$ & $5\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ & $2\mathrm{e}{-5}$ \\
+\midrule
+Xenium $\times 16$ & Gram, per copy & $5\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ \\
+& Gram, 16 tiles, one tissue & $9\mathrm{e}{-8}$ & $9\mathrm{e}{-8}$ & $7\mathrm{e}{-8}$ & $7\mathrm{e}{-8}$ \\
+& Lanczos, per copy & $7\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ & $5\mathrm{e}{-8}$ & $5\mathrm{e}{-4}$ \\
+& Lanczos, 16 tiles & $7\mathrm{e}{-8}$ & $6\mathrm{e}{-8}$ & $7\mathrm{e}{-8}$ & $5\mathrm{e}{-4}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item His Gram and ours: exact. His Lanczos: exact through 15 PCs; the 20th drifts slightly (next slide).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Why Lanczos's last PC drifts}
+\headline{When $\sigma_{20}$ and $\sigma_{21}$ nearly tie, ``the top 20'' is barely defined, and a tolerance stops between them.}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{center}
+\begin{tikzpicture}[x=0.22cm,y=1cm]
+  \draw[-{Stealth}, black!60] (0,0) -- (26,0) node[dim, below] {PC};
+  \draw[-{Stealth}, black!60] (0,0) -- (0,2.8) node[dim, left] {$\sigma$};
+  \foreach \i/\h in {1/2.5,2/2.1,3/1.8,4/1.6,5/1.45,6/1.35,7/1.27,8/1.2,9/1.15,10/1.1,11/1.06,12/1.02,13/0.99,14/0.96,15/0.93,16/0.91,17/0.89,18/0.875,19/0.865,20/0.858,21/0.855,22/0.85,23/0.845,24/0.84} {
+    \pgfmathsetmacro{\c}{\i<=20 ? 1 : 0}
+    \ifdim\c pt>0.5pt \fill[cJ] (\i-0.35,0) rectangle (\i+0.35,\h); \else \fill[black!25] (\i-0.35,0) rectangle (\i+0.35,\h); \fi
+  }
+  \draw[cChunk, line width=0.8pt] (20.5,0) -- (20.5,2.2);
+  \node[dim, text=cChunk] at (20.5,2.45) {cut at 20};
+  \node[dim] at (10,-0.45) {flat tail: $\sigma_{20} \approx \sigma_{21}$};
+\end{tikzpicture}
+\end{center}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item Smoke test (Visium HD crop, 2,000 HVGs): his PC 20 had correlation 0.25 with ours; standard deviations 1.191 against 1.189.
+  \item The variance captured is the same to 4 digits; only the choice between near-equal directions differs.
+  \item So a large $\sin\theta_{20}$ can mean ``near-tie'', not ``wrong''. Report $\sigma_{20}/\sigma_{21}$ next to it.
+  \item The same effect may inflate rsvd's error after HVG selection.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Without the AGF, Joseph's code is $2$--$8\times$ faster}
+\headline{At $M = 0$ our R chunk loop's fixed costs dominate; his C++ tiles avoid them.}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\centering
+\includegraphics[width=\textwidth]{sum_joseph_1M.png}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item One tissue, 16 cores. ABCA-4: $8\times$ faster than ours. Xenium: $2$--$7\times$.
+  \item Peak memory: his 3--15 GB; ours 4 GB (ABCA-4) and 29 GB (Xenium, 8 workers).
+  \item \textbf{10M cells, one tissue, 64 tiles} (past $2^{31}$ nonzeros): his tiled Gram 23 min, 8 GB.
+  \item Against our saved \emph{per-copy} 10M run: $\sin\theta$ 0.008--0.016. Our own per-copy and one-tissue runs differ as much (0.007--0.015 at 1M): different problems, not an error.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\section{What follows}
+
+\begin{frame}{One path: his tiles, our AGF rows}
+\headline{Joseph's tiled Gram already reads exactly what our C++ chunk builder needs.}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[blk, fill=cJ!20, minimum height=1.0cm] (t) at (0,1) {tile $t$:\\core + halo\\(his)};
+  \node[blk, fill=cChunk!20, minimum height=1.0cm] (b) at (3.4,1) {C++ AGF builder\\own, $H_0$, $|H_1|$\\(ours)};
+  \node[blk, fill=cZ, minimum height=1.0cm] (z) at (6.6,1) {$Z_t$\\core columns};
+  \mat{G}{9.2}{1}{1.0}{1.0}{cHone}{$G$}
+  \node[blk, fill=cGood!25, minimum height=1.0cm] (e) at (11.6,1) {eigen-\\vectors};
+  \draw[flow] (t) -- node[dim, above] {disk read} (b);
+  \draw[flow] (b) -- (z);
+  \draw[flow] (z) -- node[dim, above] {CPU or GPU} (G);
+  \draw[flow] (G) -- (e);
+  \node[dim] at (3.4,-0.1) {scaling: one set of statistics, merged across tiles};
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item Gives the AGF at 100M+ cells, exact, with his I/O, tie-safe kNN and GPU path.
+  \item Memory: $G$ is $8F^2$ bytes (21 GB at $F = 51{,}639$; 29 GB at $60{,}627$). Above that, cut $G$ into tiles (Option B) or select genes.
+  \item Agree with Joseph which branch hosts it; ours has the tests for the builder and the exact-copy check.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Next steps and open questions}
+\headline{Merge with Joseph first; the rest are smaller.}
+\small
+\begin{enumerate}
+  \item \textbf{Merge}: our C++ AGF builder inside his tiled Gram (previous slide).
+  \item \textbf{Defaults}: gram with dense blocks (\texttt{sparse = FALSE}); rsvd's defaults raised to $n_{\mathrm{iter}} = 16$, oversample 40, or rsvd dropped.
+  \item \textbf{Lanczos without the AGF for one large tissue}: feed his per-group operator per-tile blocks, or plain column blocks of a dgCMatrix (the ``blocked lazy operator'').
+  \item \textbf{Fork-free workers} (PSOCK or C++ threads), so workers and threads combine; matters at small $F$, where 16 workers beat one process $3.5\times$ (ABCA-4, 1.1M cells).
+\end{enumerate}
+\vspace{1mm}
+\textbf{Open}
+\begin{itemize}
+  \item Why gram is $2.6\times$ cheaper per chunk at 2M than on the 20k crop.
+  \item rsvd at 2M (cut for time): does its crop advantage survive?
+  \item A like-for-like 10M check of his one-tissue Gram needs our one-tissue gram at 10M.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Where everything is}
+\headline{Branch \texttt{feat-agf-threads} on the fork; results and scripts under \texttt{dev/agf-chunked/}.}
+\begin{itemize}
+  \item Summaries in \texttt{results/}:
+  \begin{itemize}
+    \item \texttt{summary-ec2-ladder.md}: 5--20M cells, dense builder;
+    \item \texttt{summary-sparse-blocks.md}: accuracy-matched rsvd, HVG test, 10M;
+    \item \texttt{summary-optA.md}: threads, one $G$;
+    \item \texttt{summary-r2M-joseph.md}: 2M cells, Joseph's branch.
+  \end{itemize}
+  \item Earlier decks in \texttt{docs/}: \texttt{ec2\_scale\_results.pdf} (with the Options A and B diagrams), \texttt{agf\_rsvd\_slides.pdf}, \texttt{rsvd\_worked\_through.pdf}.
+  \item Queue scripts: \texttt{ec2\_queues/}; Joseph driver: \texttt{R/bench\_joseph.R}; this deck's figures: \texttt{R/plot\_summary\_deck.R}.
+  \item Joseph's notes: \texttt{notes/joseph\_feat\_scaling.md}.
+\end{itemize}
+\end{frame}
+
+\end{document}
