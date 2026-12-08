@@ -580,6 +580,65 @@ Candidates, in order of expected value:
     temporaries;
   - OpenMP inside a worker for `num_cores = 1` runs;
   - a gather path for BPCells that avoids densifying.
+  - low-level tuning of `agf_build_dense` (measured 2026-12-08; details
+    below). Not yet applied.
+
+**Chunk builder: low-level tuning (measured 2026-12-08)**
+
+*Headlines*
+- **Don't hand-write assembly or AVX-512 intrinsics.** In a benchmark, an
+  AVX-512 gather/scatter version took about 1.1× the time of the plain C++
+  loop, and its fused multiply-add breaks the bitwise match with the R path.
+- **Two cheap wins, if wanted later:**
+  1. **One pass for re and im.** `Cre` and `Cim` share their sparsity
+     pattern, so walk each neighbour's column of X once and update both
+     accumulators. This was 1.15–1.3× faster than the current two passes,
+     bitwise identical.
+  2. **Compile the kernel at `-O3` with `-ffp-contract=off`.** With
+     `-march=native` added, the unchanged kernel ran about 1.5× faster than
+     R's default `-O2` build.
+
+*Details*
+- **Why assembly can't help much.** Almost all of the time goes on the
+  scatter-add `out[Xi[s]] += w * Xx[s]`. It writes to scattered rows, so
+  memory access sets the speed, not the arithmetic code.
+- **The current build is scalar.** R compiles with `-O2` and no `-march`.
+  In `agf_chunk.o`, 5 of about 500 instructions in `agf_build_dense` use
+  vector registers.
+- **Why AVX-512 lost.** Gather/scatter is safe here because the rows within
+  one X column are distinct. But on this CPU (AMD EPYC 9R45, Zen 5,
+  4 vCPUs) those instructions are slow enough to cost more than they save.
+- **Benchmark.** Synthetic data: 4,000-cell chunk, 15 neighbours in W0,
+  30 in C. Seconds, best of 3, one thread:
+
+  | Build | Variant | g=2000, 200 nnz/cell | g=20000, 1500 nnz/cell |
+  |---|---|---|---|
+  | `-O2` (R default) | current | 0.048 | 0.467 |
+  | `-O3 -march=native -ffp-contract=off` | current | 0.033 | 0.285 |
+  | same | fused re+im | 0.027 | 0.241 |
+  | same | fused + AVX-512 | 0.037 | 0.318 |
+
+  - The 4-thread timings varied by up to 2× between runs on 4 vCPUs, so
+    they are not used.
+  - "Bitwise identical" means the outputs matched the current kernel built
+    with the same flags. I did not compare outputs across different flags.
+  - Source: `notes/bench_chunk_builder.cpp`. Build and run:
+    `g++ -O3 -march=native -ffp-contract=off -fopenmp bench_chunk_builder.cpp && ./a.out 20000 1500`
+    (arguments: g, nonzeros per cell).
+- **Caveats before applying:**
+  - `-ffp-contract=off` is required. Without it, `-march=native` turns
+    `y + w*x` into FMA instructions, which round differently, so the
+    results no longer match R bitwise.
+  - `-march=native` makes the build specific to the build machine. Put it
+    only in a personal `~/.R/Makevars`, never in the package `Makevars`. For
+    a portable gain, apply `-O3` to these functions with a GCC attribute.
+  - The fused pass needs `Cre` and `Cim` to have identical patterns
+    (`@i`, `@p`). Both come from the same neighbour pairs in
+    `.agfWeightMats`, but `Matrix` could drop an exact zero from only one of
+    them. Check the patterns at run time and fall back to two passes if they
+    differ.
+  - Check the results against the R path on real data before relying on
+    them; the benchmark used synthetic data.
 - **Multiple λ in one sweep:** chunks are λ-independent; only the block weights
   change.
 
